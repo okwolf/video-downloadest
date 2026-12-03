@@ -4,3 +4,5 @@ buffers/
 completed/
 parts/
 .DS_Store
+companion/**/bin/
+companion/**/obj/
