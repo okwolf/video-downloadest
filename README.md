@@ -4,7 +4,7 @@ Captures MediaSource audio/video chunks through a Chromium extension and sends t
 
 ## Run
 
-1. Run the macOS companion app to install the Native Messaging host and managed Node.js/FFmpeg runtimes.
+1. Run the macOS or Windows companion app to install the Native Messaging host and managed Node.js/FFmpeg runtimes.
 2. Load the extension folder as an unpacked extension in Chrome. The companion app opens the folder and Chrome extensions page for you.
 3. After updating the extension, reload it and reload the player page.
 4. Videos stay paused until you choose playback: the extension removes autoplay attributes and blocks automatic `play()` calls. Click **Download & play** on the video you want to save. The button appears centered horizontally in the lower third of each paused video, including videos added after page load. Keep the page open until the progress overlay reports `✅ Saved`. The player’s existing play controls play normally without uploading, saving, or automatic seeking.
@@ -19,13 +19,13 @@ Install Node.js 22 or newer and FFmpeg, then run `./scripts/install-native-host-
 
 ### Windows companion
 
-Package the Windows x64 companion on Windows with `scripts/package-companion-windows.ps1`. It starts the local server, opens Chrome's extension settings, reveals the unpacked extension directory, and opens the saved videos folder. It manages and caches Node.js and FFmpeg runtimes, verifies downloaded archive checksums, and uses a cached runtime if an update service is unavailable. See [companion/README.md](companion/README.md) for platform requirements and packaging instructions.
+Package the Windows x64 companion on Windows with `scripts/package-companion-windows.ps1`. It registers the Native Messaging host with Chrome for your Windows account and provides buttons to open Chrome's extension settings, the unpacked extension directory, and the saved videos folder. Chrome starts the host on demand, so you can close the companion after setup. It manages and caches Node.js and FFmpeg runtimes, verifies downloaded archive checksums, and uses a cached runtime if an update service is unavailable. See [companion/README.md](companion/README.md) for platform requirements and packaging instructions.
 
 The extension finishes a capture on a successful `MediaSource.endOfStream()` or the player's `ended` event. It waits for every upload, validates the complete chunk manifest, concatenates each stream in append order, and uses FFmpeg stream copy to mux audio and video into one file under `completed/`, preserving the video SourceBuffer container (for example, MP4 → `.mp4`, WebM → `.webm`). Audio-only and already-muxed streams are also supported. Audio-only MP4 uses `.m4a`. Codecs are copied without re-encoding; unsupported containers or incompatible audio cause an error and retain the captured chunks rather than changing formats. Filenames use Media Session title, player title/accessible label, Open Graph title, then document title, with a capture ID to avoid collisions. Unsafe filename characters are replaced.
 
 Native Messaging and retry queues run inside the extension iframe attached to the player page, without a background service worker. Binary chunks are sent in 16 MiB fragments to stay within Chrome's Native Messaging message limit. Pending uploads are capped at 128 MiB per frame; if the queue fills, that capture stops and you must reload the player page to retry. Keep the page open until saving completes; navigating away, reloading the extension, or discarding the tab loses queued data.
 
-The Native Messaging host writes incoming chunks under `parts/` and uses FFmpeg to save completed captures under `completed/`. A progress overlay on the associated video shows chunks, MiB captured, currently buffered seconds, and buffered percentage when duration is known. It updates on SourceBuffer updates and shows the final save or failure result. Host logs are written to `~/Library/Logs/Video Downloadest/native-host.log`. Failed merges retain chunks under `parts/`; retrying an already received part is safe when its bytes match. If the host disconnects or the extension context closes, queued data is lost; reload the player to start a fresh capture.
+The Native Messaging host writes incoming chunks under `parts/` and uses FFmpeg to save completed captures under `completed/`. A progress overlay on the associated video shows chunks, MiB captured, currently buffered seconds, and buffered percentage when duration is known. It updates on SourceBuffer updates and shows the final save or failure result. Host logs are written to `~/Library/Logs/Video Downloadest/native-host.log` on macOS or `%LOCALAPPDATA%\Video Downloadest\Logs\native-host.log` on Windows. Failed merges retain chunks under `parts/`; retrying an already received part is safe when its bytes match. If the host disconnects or the extension context closes, queued data is lost; reload the player to start a fresh capture.
 
 ## Scope
 

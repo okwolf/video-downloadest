@@ -128,6 +128,9 @@ jobs:
         shell: pwsh
         run: ./scripts/package-companion-windows.ps1 -Version "$env:APP_VERSION"
 
+      - name: Verify packaged Native Messaging launcher
+        run: node scripts/check-windows-native-host.mjs
+
       - name: Upload Windows companion artifact
         uses: actions/upload-artifact@v6
         with:

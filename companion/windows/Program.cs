@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Win32;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -25,7 +26,7 @@ internal sealed class CompanionForm : Form
     private readonly Label capturesPath = new() { AutoSize = false, Width = 510, Height = 38, ForeColor = Color.DimGray };
     private readonly Label downloadLabel = new() { AutoSize = true, ForeColor = Color.DimGray };
     private readonly ProgressBar progress = new() { Width = 510, Height = 12, Visible = false };
-    private readonly Button startButton = new() { Text = "Start server", AutoSize = true, Visible = false };
+    private readonly Button startButton = new() { Text = "Retry setup", AutoSize = true, Visible = false };
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private readonly string dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Video Downloadest");
     private readonly string supportDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Video Downloadest");
@@ -34,9 +35,7 @@ internal sealed class CompanionForm : Form
     private readonly string nodeDirectory;
     private readonly string ffmpegDirectory;
     private readonly string logPath;
-    private Process? server;
     private bool preparing;
-    private bool shuttingDown;
     private string nodeVersion = "";
     private string ffmpegVersion = "";
     private string? launchNote;
@@ -53,8 +52,8 @@ internal sealed class CompanionForm : Form
         capturesDirectory = Path.Combine(dataDirectory, "completed");
         nodeDirectory = Path.Combine(supportDirectory, "Node");
         ffmpegDirectory = Path.Combine(supportDirectory, "FFmpeg");
-        logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Video Downloadest", "Logs", "server.log");
-        extensionDirectory = InstallExtension();
+        logPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Video Downloadest", "Logs", "native-host.log");
+        extensionDirectory = Path.Combine(supportDirectory, "Extension");
         Directory.CreateDirectory(capturesDirectory);
         Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
 
@@ -96,13 +95,12 @@ internal sealed class CompanionForm : Form
         layout.Controls.Add(Button("Open folder", () => ShellOpen(capturesDirectory)));
         layout.Controls.Add(new Label { Text = "Node.js and FFmpeg are downloaded and updated by this app.", ForeColor = Color.DimGray, AutoSize = true, Margin = new Padding(0, 10, 0, 0) });
         var bottom = new FlowLayoutPanel { Width = 520, Height = 40, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
-        bottom.Controls.Add(Button("Open server logs", () => ShellOpen(logPath)));
-        startButton.Click += async (_, _) => await StartServerAsync();
+        bottom.Controls.Add(Button("Open capture logs", () => ShellOpen(logPath)));
+        startButton.Click += async (_, _) => await PrepareHostAsync();
         bottom.Controls.Add(startButton);
         layout.Controls.Add(bottom);
 
-        FormClosing += (_, _) => StopServer();
-        Shown += async (_, _) => await StartServerAsync();
+        Shown += async (_, _) => await PrepareHostAsync();
     }
 
     private static Button Button(string text, Action action)
@@ -116,7 +114,7 @@ internal sealed class CompanionForm : Form
     {
         var bundled = Path.Combine(AppContext.BaseDirectory, "Extension");
         var target = Path.Combine(supportDirectory, "Extension");
-        if (!File.Exists(Path.Combine(bundled, "manifest.json"))) return bundled;
+        if (!File.Exists(Path.Combine(bundled, "manifest.json"))) throw new FileNotFoundException("The bundled Chrome extension is missing. Extract the complete companion zip before running the app.");
         Directory.CreateDirectory(target);
         foreach (var file in Directory.EnumerateFiles(target))
             if (!File.Exists(Path.Combine(bundled, Path.GetFileName(file)))) File.Delete(file);
@@ -124,15 +122,16 @@ internal sealed class CompanionForm : Form
         return target;
     }
 
-    private async Task StartServerAsync()
+    private async Task PrepareHostAsync()
     {
-        if (server is not null || preparing) return;
+        if (preparing) return;
         preparing = true;
         launchNote = null;
         startButton.Visible = false;
         SetStatus("Checking for the latest Node.js LTS…", "Connecting to the official Node.js release service.");
         try
         {
+            InstallExtension();
             string node;
             try
             {
@@ -165,12 +164,13 @@ internal sealed class CompanionForm : Form
                 ffmpeg = cached.Value.Path; ffmpegVersion = cached.Value.Version;
                 launchNote = string.Join(" ", new[] { launchNote, $"Could not check for an FFmpeg update. Using cached {ffmpegVersion}." }.Where(x => !string.IsNullOrWhiteSpace(x)));
             }
-            LaunchServer(node, ffmpeg);
+            RegisterNativeHost(node, ffmpeg);
+            SetStatus("Ready to capture", $"{launchNote} Load or reload the extension, then reload the player page. You can close this app; Chrome starts the capture host when needed.");
         }
         catch (Exception ex)
         {
-            AppendLog($"Runtime setup failed: {ex}");
-            SetStatus("Could not prepare Node.js or FFmpeg", $"{ex.Message}\n\nCheck your internet connection, then choose Start server to retry. Open the logs for details.");
+            AppendLog($"Native host setup failed: {ex}");
+            SetStatus("Could not prepare the capture host", $"{ex.Message}\n\nCheck your internet connection, then choose Retry setup to retry. Open the logs for details.");
             startButton.Visible = true;
         }
         finally { preparing = false; }
@@ -319,76 +319,34 @@ internal sealed class CompanionForm : Form
 
     private static string? ReadVersion(string path) => File.Exists(path) ? File.ReadAllText(path).Trim() : null;
 
-    private void LaunchServer(string node, string ffmpeg)
+    private void RegisterNativeHost(string node, string ffmpeg)
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "Server");
-        var root = File.Exists(Path.Combine(bundled, "server.js")) ? bundled : Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))?.FullName ?? AppContext.BaseDirectory;
-        var start = new ProcessStartInfo(node, $"\"{Path.Combine(root, "server.js")}\"")
-        {
-            WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        start.Environment["PATH"] = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        start.Environment["VIDEO_DOWNLOADEST_DATA_DIR"] = dataDirectory;
-        start.Environment["FFMPEG_PATH"] = ffmpeg;
-        var log = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-        var writer = new StreamWriter(log) { AutoFlush = true };
-        var process = new Process { StartInfo = start, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (writer) writer.WriteLine(e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (writer) writer.WriteLine(e.Data); };
-        process.Exited += (_, _) => BeginInvoke(() => ServerExited(process, writer));
-        try
-        {
-            process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine(); server = process;
-            SetStatus("Starting local server…", $"Saving captures to {capturesDirectory}");
-            _ = CheckHealthAsync(process);
-        }
-        catch (Exception ex) { writer.Dispose(); SetStatus("Server could not start", ex.Message + "\n\nOpen the server logs for details, then choose Start server to retry."); startButton.Visible = true; AppendLog(ex.ToString()); }
-    }
+        const string hostName = "com.videodownloadest.host";
+        var bundled = Path.Combine(AppContext.BaseDirectory, "NativeHost");
+        var target = Path.Combine(supportDirectory, "NativeHost");
+        var launcher = Path.Combine(target, "VideoDownloadestNativeHost.exe");
+        foreach (var name in new[] { "VideoDownloadestNativeHost.exe", "native-host.js", "capture-store.js", "package.json" })
+            if (!File.Exists(Path.Combine(bundled, name))) throw new FileNotFoundException($"The bundled capture host is missing {name}. Extract the complete companion zip.");
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(bundled))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
 
-    private async Task CheckHealthAsync(Process process)
-    {
-        for (var i = 0; i < 30 && !process.HasExited; i++)
+        File.WriteAllText(Path.Combine(target, "runtime.json"), JsonSerializer.Serialize(new
         {
-            try
-            {
-                using var response = await http.GetAsync("http://127.0.0.1:3000/health");
-                if (response.IsSuccessStatusCode)
-                {
-                    using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                    if (doc.RootElement.GetProperty("ok").GetBoolean())
-                    {
-                        BeginInvoke(() => SetStatus("Server is running", $"{launchNote ?? ""}{(launchNote is null ? "" : " ")}Keep this app open while capturing. Videos are saved in your Videos folder. Node.js {nodeVersion} and FFmpeg {ffmpegVersion} are managed by this app."));
-                        return;
-                    }
-                }
-            }
-            catch { }
-            await Task.Delay(1000);
-        }
-        if (!process.HasExited) BeginInvoke(() => SetStatus("Server is starting", "The local health check has not responded yet. See server logs if this continues."));
-    }
-
-    private void ServerExited(Process process, StreamWriter writer)
-    {
-        writer.Dispose();
-        if (server == process) server = null;
-        if (shuttingDown) return;
-        var lines = File.Exists(logPath) ? File.ReadLines(logPath).TakeLast(6) : Enumerable.Empty<string>();
-        var tail = string.Join(Environment.NewLine, lines);
-        if (tail.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase))
-            SetStatus("Port 3000 is already in use", "Another server is using port 3000. Close it, then choose Start server again.\n\n" + tail);
-        else
-            SetStatus("The server stopped unexpectedly", string.IsNullOrWhiteSpace(tail) ? "Open the server logs for details, then choose Start server to retry." : tail + "\n\nOpen the server logs for more detail, then choose Start server to retry.");
-        startButton.Visible = true;
-    }
-
-    private void StopServer()
-    {
-        shuttingDown = true;
-        if (server is { HasExited: false }) { try { server.Kill(true); } catch { } }
-        server?.Dispose(); server = null;
-        http.Dispose();
+            node, ffmpeg, dataDirectory, logPath
+        }));
+        var manifest = Path.Combine(target, hostName + ".json");
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new
+        {
+            name = hostName,
+            description = "Video Downloadest capture host",
+            path = launcher,
+            type = "stdio",
+            allowed_origins = new[] { "chrome-extension://nifpakplfpdbabogkojdegnnkkpkckpd/" }
+        }));
+        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Google\Chrome\NativeMessagingHosts\" + hostName);
+        key.SetValue("", manifest, RegistryValueKind.String);
+        AppendLog($"Registered Chrome Native Messaging host at {manifest}. Node.js {nodeVersion}; FFmpeg {ffmpegVersion}.");
     }
 
     private void OpenExtensionsPage()
