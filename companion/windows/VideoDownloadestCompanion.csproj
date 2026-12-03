@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <ProjectReference Include="../windows-core/VideoDownloadestCompanion.Core.csproj" />
   </ItemGroup>
 </Project>
