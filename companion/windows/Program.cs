@@ -483,37 +483,63 @@ internal sealed class CompanionForm : Form
             for (var attempt = 0; attempt < 20 && GetForegroundWindow() != window; attempt++) await Task.Delay(50);
             if (GetForegroundWindow() != window) throw new InvalidOperationException("Windows did not activate the Chrome window.");
 
-            // Retry Ctrl+L while Chrome is starting, then paste as soon as the omnibox reports focus.
+            // Some Chrome builds do not expose the omnibox through UI Automation.
             var addressBarReady = false;
-            for (var attempt = 0; attempt < 12 && GetForegroundWindow() == window; attempt++)
+            for (var attempt = 0; attempt < 3 && GetForegroundWindow() == window; attempt++)
             {
                 SendKeys.SendWait("^l");
                 for (var poll = 0; poll < 5 && GetForegroundWindow() == window; poll++)
                 {
-                    addressBarReady = await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromSeconds(1));
+                    try
+                    {
+                        addressBarReady = await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromMilliseconds(500));
+                    }
+                    catch (Exception ex) when (ex is TimeoutException or COMException)
+                    {
+                        break;
+                    }
                     if (addressBarReady) break;
                     await Task.Delay(50);
                 }
                 if (addressBarReady) break;
             }
 
-            if (!addressBarReady || GetForegroundWindow() != window ||
-                !await Task.Run(() => CopyTextUsingClip(extensionsUrl)) ||
-                GetForegroundWindow() != window ||
-                !await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromSeconds(1)) ||
-                GetForegroundWindow() != window)
-                throw new InvalidOperationException("Chrome’s address bar or the clipboard did not become ready.");
-
-            SendKeys.SendWait("^v");
-            var urlPasted = false;
-            for (var attempt = 0; attempt < 20 && GetForegroundWindow() == window; attempt++)
+            void CheckChromeFocus()
             {
-                urlPasted = await Task.Run(() => IsAddressBarFocused(browserId, extensionsUrl)).WaitAsync(TimeSpan.FromSeconds(1));
-                if (urlPasted) break;
-                await Task.Delay(50);
+                if (GetForegroundWindow() != window)
+                    throw new InvalidOperationException("Chrome lost focus before the extensions URL could be submitted.");
             }
-            if (!urlPasted || GetForegroundWindow() != window)
-                throw new InvalidOperationException("Chrome did not confirm the extensions URL in its address bar.");
+
+            CheckChromeFocus();
+            if (!await Task.Run(() => CopyTextUsingClip(extensionsUrl)))
+                throw new InvalidOperationException("Windows could not copy the extensions URL to the clipboard.");
+            CheckChromeFocus();
+            if (!addressBarReady)
+            {
+                AppendLog("Chrome did not report address bar focus through UI Automation. Using timed paste.");
+                SendKeys.SendWait("^l");
+                await Task.Delay(400);
+                CheckChromeFocus();
+            }
+            SendKeys.SendWait("^v");
+            if (addressBarReady)
+            {
+                var urlPasted = false;
+                for (var attempt = 0; attempt < 20 && GetForegroundWindow() == window; attempt++)
+                {
+                    urlPasted = await Task.Run(() => IsAddressBarFocused(browserId, extensionsUrl)).WaitAsync(TimeSpan.FromSeconds(1));
+                    if (urlPasted) break;
+                    await Task.Delay(50);
+                }
+                CheckChromeFocus();
+                if (!urlPasted)
+                    throw new InvalidOperationException("Chrome did not confirm the extensions URL in its address bar.");
+            }
+            else
+            {
+                await Task.Delay(300);
+            }
+            CheckChromeFocus();
             SendKeys.SendWait("{ENTER}");
             AppendLog($"Submitted {extensionsUrl} in {chrome}.");
         }
