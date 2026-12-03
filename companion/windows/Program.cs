@@ -439,20 +439,55 @@ internal sealed class CompanionForm : Form
                 "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        // Let Windows hand the URL to Chrome's registered application entry point.
-        var start = new ProcessStartInfo(chrome, "\"chrome://extensions/\"") { UseShellExecute = true };
         try
         {
-            Process.Start(start);
-            AppendLog($"Opened Chrome extensions page with {chrome}.");
+            // Chrome accepts ordinary URLs at startup but may ignore chrome:// URLs when another
+            // instance is already running. Open the browser, then navigate its active window.
+            Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
+            Process? browser = null;
+            for (var attempt = 0; attempt < 40 && browser is null; attempt++)
+            {
+                browser = Process.GetProcessesByName("chrome").FirstOrDefault(process =>
+                {
+                    try
+                    {
+                        return process.MainWindowHandle != IntPtr.Zero &&
+                            string.Equals(process.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch { return false; }
+                });
+                if (browser is null) Thread.Sleep(200);
+            }
+            if (browser is null) throw new InvalidOperationException("Chrome started, but its browser window could not be found.");
+
+            ShowWindow(browser.MainWindowHandle, 9); // SW_RESTORE
+            SetForegroundWindow(browser.MainWindowHandle);
+            for (var attempt = 0; attempt < 10 && GetForegroundWindow() != browser.MainWindowHandle; attempt++) Thread.Sleep(100);
+            if (GetForegroundWindow() != browser.MainWindowHandle)
+                throw new InvalidOperationException("Windows did not activate the Chrome window.");
+            SendKeys.SendWait("^l");
+            SendKeys.SendWait("chrome://extensions/");
+            SendKeys.SendWait("{ENTER}");
+            AppendLog($"Navigated Chrome to chrome://extensions/ in {chrome}.");
         }
         catch (Exception ex)
         {
-            AppendLog($"Could not open Chrome extensions page: {ex}");
-            MessageBox.Show(this, "Chrome could not open the extensions page. Open Chrome and enter chrome://extensions/ in the address bar.",
+            AppendLog($"Could not navigate Chrome to the extensions page: {ex}");
+            MessageBox.Show(this, "Chrome opened, but the extensions page could not be selected. In Chrome, press Ctrl+L and enter chrome://extensions/.",
                 "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr handle);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr handle, int command);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     private static void ShellOpen(string path)
     {
