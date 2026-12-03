@@ -2,12 +2,12 @@ using System.Diagnostics;
 using Microsoft.Win32;
 using System.IO.Compression;
 using System.Net;
-using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows.Automation;
+using VideoDownloadestCompanion.Core;
 
 namespace VideoDownloadestCompanion;
 
@@ -64,8 +64,12 @@ internal sealed class CompanionForm : Form
 
         var layout = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            AutoScroll = true, Padding = new Padding(24), BackColor = SystemColors.Window
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(24),
+            BackColor = SystemColors.Window
         };
         Controls.Add(layout);
 
@@ -183,22 +187,15 @@ internal sealed class CompanionForm : Form
 
     private async Task<(string Version, string Archive)> LatestNodeRelease()
     {
-        using var doc = JsonDocument.Parse(await http.GetStringAsync("https://nodejs.org/dist/index.json"));
-        foreach (var item in doc.RootElement.EnumerateArray())
-        {
-            if (!item.TryGetProperty("lts", out var lts) || lts.ValueKind != JsonValueKind.String ||
-                !item.GetProperty("files").EnumerateArray().Any(x => x.GetString() == "win-x64-zip")) continue;
-            var version = item.GetProperty("version").GetString()!;
-            if (!Regex.IsMatch(version, "^v\\d+\\.\\d+\\.\\d+$")) continue;
-            return (version, $"node-{version}-win-x64.zip");
-        }
-        throw new InvalidOperationException("Could not find a Windows x64 Node.js LTS release.");
+        var json = await http.GetStringAsync("https://nodejs.org/dist/index.json");
+        var release = CompanionCore.ParseNodeLtsReleaseIndex(json);
+        return (release.Version, release.ArchiveName);
     }
 
     private (string Path, string Version)? CachedNode(string? version)
     {
         version ??= ReadVersion(Path.Combine(nodeDirectory, "latest-lts"));
-        if (version is null || !Regex.IsMatch(version, "^v\\d+\\.\\d+\\.\\d+$")) return null;
+        if (!CompanionCore.IsValidNodeVersion(version)) return null;
         var path = Path.Combine(nodeDirectory, "versions", version, "node.exe");
         return File.Exists(path) ? (path, version) : null;
     }
@@ -210,9 +207,8 @@ internal sealed class CompanionForm : Form
         var baseUrl = $"https://nodejs.org/dist/{release.Version}/";
         var archive = await Download(baseUrl + release.Archive, $"Node.js {release.Version} LTS");
         var checksumText = await http.GetStringAsync(baseUrl + "SHASUMS256.txt");
-        var line = checksumText.Split('\n').Select(x => x.TrimEnd('\r')).FirstOrDefault(x => x.EndsWith("  " + release.Archive, StringComparison.Ordinal));
-        var expected = line?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        if (expected is null || !await HashMatches(archive, expected)) throw new InvalidDataException("Node.js archive checksum verification failed.");
+        var expected = CompanionCore.ReadNodeChecksum(checksumText, release.Archive);
+        if (expected is null || !await CompanionCore.HashMatchesAsync(archive, expected)) throw new InvalidDataException("Node.js archive checksum verification failed.");
         SetStatus($"Installing Node.js {release.Version}…", "Extracting the verified runtime.");
         var stage = Path.Combine(nodeDirectory, ".install-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
@@ -250,13 +246,15 @@ internal sealed class CompanionForm : Form
         var verText = await http.GetStringAsync(archiveUrl + ".ver");
         var version = Regex.Replace(verText.Trim(), "[^A-Za-z0-9._-]", "");
         if (version.Length == 0) version = "latest-" + DateTime.UtcNow.ToString("yyyyMMdd");
+        if (!CompanionCore.IsValidFFmpegVersion(version))
+            throw new InvalidDataException("The FFmpeg version file contained an invalid version.");
         return new FFmpegRelease(version, archiveUrl, archiveUrl + ".sha256", archiveName);
     }
 
     private (string Path, string Version)? CachedFFmpeg(string? version)
     {
         version ??= ReadVersion(Path.Combine(ffmpegDirectory, "latest-release"));
-        if (version is null || !Regex.IsMatch(version, "^[A-Za-z0-9._-]{1,80}$")) return null;
+        if (!CompanionCore.IsValidFFmpegVersion(version)) return null;
         var path = Path.Combine(ffmpegDirectory, "versions", version, "ffmpeg.exe");
         return File.Exists(path) ? (path, version) : null;
     }
@@ -269,14 +267,14 @@ internal sealed class CompanionForm : Form
         try
         {
             var hashText = await http.GetStringAsync(release.HashUrl);
-            var hash = Regex.Match(hashText, "[0-9a-fA-F]{64}").Value;
-            if (hash.Length != 64 || !await HashMatches(archive, hash)) throw new InvalidDataException("FFmpeg archive checksum verification failed.");
+            var hash = CompanionCore.ReadSha256(hashText);
+            if (hash is null || !await CompanionCore.HashMatchesAsync(archive, hash)) throw new InvalidDataException("FFmpeg archive checksum verification failed.");
             SetStatus($"Installing FFmpeg {release.Version}…", "Extracting the verified ffmpeg.exe binary.");
             var stage = Path.Combine(ffmpegDirectory, ".install-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage);
             try
             {
                 using var zip = ZipFile.OpenRead(archive);
-                var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+                var entry = zip.Entries.FirstOrDefault(e => CompanionCore.IsSafeArchiveEntry(e.FullName) && e.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
                 if (entry is null) throw new InvalidDataException("The FFmpeg archive did not contain ffmpeg.exe.");
                 entry.ExtractToFile(Path.Combine(stage, "ffmpeg.exe"), true);
                 var versions = Path.Combine(ffmpegDirectory, "versions"); Directory.CreateDirectory(versions);
@@ -315,13 +313,6 @@ internal sealed class CompanionForm : Form
         catch { downloadLabel.Text = ""; progress.Visible = false; if (File.Exists(path)) File.Delete(path); throw; }
     }
 
-    private static async Task<bool> HashMatches(string path, string expected)
-    {
-        await using var stream = File.OpenRead(path);
-        var actual = Convert.ToHexString(await SHA256.HashDataAsync(stream));
-        return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(actual), Convert.FromHexString(expected));
-    }
-
     private static string? ReadVersion(string path) => File.Exists(path) ? File.ReadAllText(path).Trim() : null;
 
     private void RegisterNativeHost(string node, string ffmpeg)
@@ -338,7 +329,10 @@ internal sealed class CompanionForm : Form
 
         File.WriteAllText(Path.Combine(target, "runtime.json"), JsonSerializer.Serialize(new
         {
-            node, ffmpeg, dataDirectory, logPath
+            node,
+            ffmpeg,
+            dataDirectory,
+            logPath
         }));
         var manifest = Path.Combine(target, hostName + ".json");
         File.WriteAllText(manifest, JsonSerializer.Serialize(new
