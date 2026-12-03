@@ -439,10 +439,8 @@ internal sealed class CompanionForm : Form
                 "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
-        start.ArgumentList.Add("--new-window");
-        start.ArgumentList.Add("--no-first-run");
-        start.ArgumentList.Add("chrome://extensions/");
+        // Let Windows hand the URL to Chrome's registered application entry point.
+        var start = new ProcessStartInfo(chrome, "\"chrome://extensions/\"") { UseShellExecute = true };
         try
         {
             Process.Start(start);
@@ -490,6 +488,7 @@ internal sealed class CaptureLogForm : Form
         BackColor = SystemColors.Window
     };
     private readonly System.Windows.Forms.Timer refreshTimer = new() { Interval = 500 };
+    private string displayedContent = "";
 
     public CaptureLogForm(string path)
     {
@@ -527,6 +526,9 @@ internal sealed class CaptureLogForm : Form
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool GetScrollInfo(IntPtr handle, int bar, ref ScrollInfo info);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+
     private void RefreshLog()
     {
         try
@@ -543,15 +545,34 @@ internal sealed class CaptureLogForm : Form
             using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
             var content = reader.ReadToEnd();
             if (truncated) content = "… earlier log entries omitted …" + Environment.NewLine + content;
-            if (content == output.Text) return;
+            if (content == displayedContent) return;
 
-            var follow = IsAtBottom();
-            output.Text = content;
-            if (follow)
+            if (displayedContent.Length > 0 && content.StartsWith(displayedContent, StringComparison.Ordinal))
             {
+                var follow = IsAtBottom();
+                var firstVisibleLine = SendMessage(output.Handle, 0x00CE, IntPtr.Zero, IntPtr.Zero).ToInt32(); // EM_GETFIRSTVISIBLELINE
+                var appended = content[displayedContent.Length..];
+                output.SelectionStart = output.TextLength;
+                output.SelectedText = appended;
+                if (follow)
+                {
+                    output.SelectionStart = output.TextLength;
+                    output.ScrollToCaret();
+                }
+                else
+                {
+                    var currentFirstLine = SendMessage(output.Handle, 0x00CE, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                    SendMessage(output.Handle, 0x00B6, IntPtr.Zero, new IntPtr(firstVisibleLine - currentFirstLine)); // EM_LINESCROLL
+                }
+            }
+            else
+            {
+                // Initial load or log rotation/truncation: replace the bounded view once.
+                output.Text = content;
                 output.SelectionStart = output.TextLength;
                 output.ScrollToCaret();
             }
+            displayedContent = content;
         }
         catch (IOException)
         {
