@@ -214,7 +214,7 @@ final class CompanionModel: ObservableObject {
               components.last == "ffmpeg.zip",
               let buildID = components.dropLast().last,
               let version = buildID.split(separator: "_").last.map(String.init),
-              version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else {
+              version.range(of: #"^\d+\.\d+(?:\.\d+)?$"#, options: .regularExpression) != nil else {
             return nil
         }
         return FFmpegRelease(version: version, archiveURL: url, prefetchedArchive: nil)
