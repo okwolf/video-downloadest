@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>VideoDownloadestCompanion</AssemblyName>
+    <Product>Video Downloadest</Product>
+    <Title>Video Downloadest</Title>
+    <Version>0.1.0</Version>
     <RootNamespace>VideoDownloadestCompanion</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
