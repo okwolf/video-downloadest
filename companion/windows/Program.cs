@@ -366,30 +366,64 @@ internal sealed class CompanionForm : Form
 
     private void CopyExtensionPath()
     {
-        try
+        Exception? clipboardError = null;
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            // The clipboard can be temporarily locked by another app, especially in remote desktop sessions.
-            for (var attempt = 0; ; attempt++)
+            try
             {
-                try
-                {
-                    Clipboard.SetDataObject(extensionDirectory, true, 5, 100);
-                    SetStatus("Extension path copied", "Paste the path into Chrome’s Load unpacked folder picker.");
-                    return;
-                }
-                catch (ExternalException) when (attempt < 3)
-                {
-                    Thread.Sleep(150);
-                }
+                Clipboard.SetDataObject(extensionDirectory, true, 5, 100);
+                SetStatus("Extension path copied", "Paste the path into Chrome’s Load unpacked folder picker.");
+                return;
+            }
+            catch (ExternalException ex)
+            {
+                clipboardError = ex;
+                Thread.Sleep(150);
             }
         }
-        catch (ExternalException ex)
+
+        // WinForms uses OLE clipboard APIs; clip.exe can succeed in sessions where those calls fail.
+        try
         {
-            AppendLog($"Could not copy extension path to the clipboard: {ex}");
-            MessageBox.Show(this,
-                "Windows could not access the clipboard. Close clipboard manager or remote desktop clipboard prompts, then try again.",
-                "Could not copy folder path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo("clip.exe")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    CreateNoWindow = true
+                }
+            };
+            process.Start();
+            process.StandardInput.WriteLine(extensionDirectory);
+            process.StandardInput.Close();
+            if (process.WaitForExit(3000) && process.ExitCode == 0)
+            {
+                SetStatus("Extension path copied", "Paste the path into Chrome’s Load unpacked folder picker.");
+                return;
+            }
+            if (!process.HasExited) process.Kill(true);
         }
+        catch (Exception ex)
+        {
+            AppendLog($"clip.exe could not copy the extension path: {ex}");
+        }
+
+        AppendLog($"Could not copy extension path to the clipboard: {clipboardError}");
+        using var dialog = new Form
+        {
+            Text = "Extension folder path",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ClientSize = new Size(520, 105)
+        };
+        dialog.Controls.Add(new Label { Text = "Windows is blocking clipboard access. Select this path to view it:", AutoSize = true, Location = new Point(12, 12) });
+        var pathBox = new TextBox { Text = extensionDirectory, ReadOnly = true, Location = new Point(12, 42), Width = 496 };
+        dialog.Controls.Add(pathBox);
+        dialog.Shown += (_, _) => { pathBox.SelectAll(); pathBox.Focus(); };
+        dialog.ShowDialog(this);
     }
 
     private void OpenExtensionsPage()
@@ -407,8 +441,19 @@ internal sealed class CompanionForm : Form
         }
         var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
         start.ArgumentList.Add("--new-window");
+        start.ArgumentList.Add("--no-first-run");
         start.ArgumentList.Add("chrome://extensions/");
-        Process.Start(start);
+        try
+        {
+            Process.Start(start);
+            AppendLog($"Opened Chrome extensions page with {chrome}.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Could not open Chrome extensions page: {ex}");
+            MessageBox.Show(this, "Chrome could not open the extensions page. Open Chrome and enter chrome://extensions/ in the address bar.",
+                "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private static void ShellOpen(string path)
@@ -460,6 +505,28 @@ internal sealed class CaptureLogForm : Form
         FormClosed += (_, _) => refreshTimer.Stop();
     }
 
+    private bool IsAtBottom()
+    {
+        var info = new ScrollInfo { Size = (uint)Marshal.SizeOf<ScrollInfo>(), Mask = 0x17 };
+        return GetScrollInfo(output.Handle, 1, ref info) && info.Position + info.Page >= info.Maximum - 1;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ScrollInfo
+    {
+        public uint Size;
+        public uint Mask;
+        public int Minimum;
+        public int Maximum;
+        public uint Page;
+        public int Position;
+        public int TrackPosition;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetScrollInfo(IntPtr handle, int bar, ref ScrollInfo info);
+
     private void RefreshLog()
     {
         try
@@ -478,7 +545,7 @@ internal sealed class CaptureLogForm : Form
             if (truncated) content = "… earlier log entries omitted …" + Environment.NewLine + content;
             if (content == output.Text) return;
 
-            var follow = output.SelectionStart >= output.TextLength - 1;
+            var follow = IsAtBottom();
             output.Text = content;
             if (follow)
             {
