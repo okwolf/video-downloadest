@@ -450,7 +450,6 @@ internal sealed class CompanionForm : Form
             // instance is already running. Open the browser, then navigate its active window.
             using var launch = Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
             var window = IntPtr.Zero;
-            var browserId = 0;
             for (var attempt = 0; attempt < 40 && window == IntPtr.Zero; attempt++)
             {
                 var browsers = Process.GetProcessesByName("chrome");
@@ -461,7 +460,6 @@ internal sealed class CompanionForm : Form
                         var handle = browser.MainWindowHandle;
                         if (handle == IntPtr.Zero ||
                             !string.Equals(browser.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase)) continue;
-                        browserId = browser.Id;
                         window = handle;
                         break;
                     }
@@ -478,70 +476,44 @@ internal sealed class CompanionForm : Form
             }
             if (window == IntPtr.Zero) throw new InvalidOperationException("Chrome started, but its browser window could not be found.");
 
-            ShowWindow(window, 9); // SW_RESTORE
-            SetForegroundWindow(window);
-            for (var attempt = 0; attempt < 20 && GetForegroundWindow() != window; attempt++) await Task.Delay(50);
-            if (GetForegroundWindow() != window) throw new InvalidOperationException("Windows did not activate the Chrome window.");
-
-            // Some Chrome builds do not expose the omnibox through UI Automation.
-            var addressBarReady = false;
-            for (var attempt = 0; attempt < 3 && GetForegroundWindow() == window; attempt++)
-            {
-                SendKeys.SendWait("^l");
-                for (var poll = 0; poll < 5 && GetForegroundWindow() == window; poll++)
-                {
-                    try
-                    {
-                        addressBarReady = await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromMilliseconds(500));
-                    }
-                    catch (Exception ex) when (ex is TimeoutException or COMException)
-                    {
-                        break;
-                    }
-                    if (addressBarReady) break;
-                    await Task.Delay(50);
-                }
-                if (addressBarReady) break;
-            }
-
-            void CheckChromeFocus()
-            {
-                if (GetForegroundWindow() != window)
-                    throw new InvalidOperationException("Chrome lost focus before the extensions URL could be submitted.");
-            }
-
-            CheckChromeFocus();
             if (!await Task.Run(() => CopyTextUsingClip(extensionsUrl)))
                 throw new InvalidOperationException("Windows could not copy the extensions URL to the clipboard.");
-            CheckChromeFocus();
-            if (!addressBarReady)
+
+            // Chrome can replace its first window during startup. Resolve the foreground
+            // Chrome window again on each attempt, and restart Ctrl+L if the window changes.
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                AppendLog("Chrome did not report address bar focus through UI Automation. Using timed paste.");
+                var target = await WaitForChromeWindowAsync(window, chrome);
+                if (target.Handle == IntPtr.Zero)
+                    throw new InvalidOperationException("Chrome did not stay in the foreground. No further shortcuts were sent.");
+                if (GetForegroundWindow() != target.Handle) continue;
+
                 SendKeys.SendWait("^l");
-                await Task.Delay(400);
-                CheckChromeFocus();
-            }
-            SendKeys.SendWait("^v");
-            if (addressBarReady)
-            {
-                var urlPasted = false;
-                for (var attempt = 0; attempt < 20 && GetForegroundWindow() == window; attempt++)
+                var addressBarReady = await WaitForAddressBarAsync(target);
+                if (GetForegroundWindow() != target.Handle) continue;
+                if (!addressBarReady)
+                    AppendLog("Chrome did not report address bar focus through UI Automation. Using timed paste.");
+
+                SendKeys.SendWait("^v");
+                if (addressBarReady)
                 {
-                    urlPasted = await Task.Run(() => IsAddressBarFocused(browserId, extensionsUrl)).WaitAsync(TimeSpan.FromSeconds(1));
-                    if (urlPasted) break;
-                    await Task.Delay(50);
+                    if (!await WaitForAddressBarAsync(target, extensionsUrl))
+                    {
+                        if (GetForegroundWindow() != target.Handle) continue;
+                        throw new InvalidOperationException("Chrome did not confirm the extensions URL in its address bar.");
+                    }
                 }
-                CheckChromeFocus();
-                if (!urlPasted)
-                    throw new InvalidOperationException("Chrome did not confirm the extensions URL in its address bar.");
+                else
+                {
+                    await Task.Delay(300);
+                }
+                if (GetForegroundWindow() != target.Handle) continue;
+
+                SendKeys.SendWait("{ENTER}");
+                AppendLog($"Submitted {extensionsUrl} in {chrome}.");
+                return;
             }
-            else
-            {
-                await Task.Delay(300);
-            }
-            CheckChromeFocus();
-            SendKeys.SendWait("{ENTER}");
-            AppendLog($"Submitted {extensionsUrl} in {chrome}.");
+            throw new InvalidOperationException("Chrome kept switching windows before the extensions URL could be submitted.");
         }
         catch (Exception ex)
         {
@@ -554,6 +526,57 @@ internal sealed class CompanionForm : Form
         {
             openingExtensionsPage = false;
         }
+    }
+
+    private static async Task<(IntPtr Handle, int ProcessId)> WaitForChromeWindowAsync(IntPtr initialWindow, string chrome)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var foreground = GetForegroundWindow();
+            GetWindowThreadProcessId(foreground, out var processId);
+            if (processId == 0 || processId == Environment.ProcessId)
+            {
+                // Re-activate Chrome if its startup briefly returned focus to the companion.
+                ShowWindow(initialWindow, 9); // SW_RESTORE
+                SetForegroundWindow(initialWindow);
+            }
+            else
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(processId);
+                    if (string.Equals(process.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase))
+                        return (foreground, processId);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // The previous foreground process may have already exited.
+                }
+            }
+            await Task.Delay(50);
+        }
+        return default;
+    }
+
+    private static async Task<bool> WaitForAddressBarAsync((IntPtr Handle, int ProcessId) target, string? expectedValue = null)
+    {
+        var wait = Stopwatch.StartNew();
+        var timeout = TimeSpan.FromMilliseconds(expectedValue is null ? 400 : 1000);
+        while (wait.Elapsed < timeout && GetForegroundWindow() == target.Handle)
+        {
+            try
+            {
+                var probe = Task.Run(() => IsAddressBarFocused(target.ProcessId, expectedValue));
+                var remaining = timeout - wait.Elapsed;
+                if (remaining > TimeSpan.Zero && await probe.WaitAsync(remaining)) return true;
+            }
+            catch (Exception ex) when (ex is TimeoutException or COMException)
+            {
+                break;
+            }
+            await Task.Delay(50);
+        }
+        return false;
     }
 
     private static bool IsAddressBarFocused(int browserId, string? expectedValue = null)
@@ -608,6 +631,9 @@ internal sealed class CompanionForm : Form
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr handle, out int processId);
 
     private static void ShellOpen(string path)
     {
