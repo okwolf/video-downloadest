@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$BuildVersion = $Version -replace '^v', ''
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Project = Join-Path $Root "companion\windows\VideoDownloadestCompanion.csproj"
 $Dist = Join-Path $Root "dist\windows"
@@ -13,7 +14,7 @@ $Zip = Join-Path $Dist "Video Downloadest-$Version-windows-x64.zip"
 
 Remove-Item $App -Recurse -Force -ErrorAction SilentlyContinue
 New-Item $App -ItemType Directory -Force | Out-Null
-dotnet publish $Project -c $Configuration -r $RuntimeIdentifier --self-contained false -p:PublishSingleFile=true -o $App
+dotnet publish $Project -c $Configuration -r $RuntimeIdentifier --self-contained false -p:PublishSingleFile=true "-p:Version=$BuildVersion" -o $App
 if ($LASTEXITCODE -ne 0) { throw "Companion publish failed (exit $LASTEXITCODE)." }
 
 $NativeHost = Join-Path $App "NativeHost"

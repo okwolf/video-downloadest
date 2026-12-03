@@ -69,6 +69,13 @@ internal sealed class CompanionForm : Form
         };
         Controls.Add(layout);
 
+        var menu = new MenuStrip();
+        var help = new ToolStripMenuItem("&Help");
+        help.DropDownItems.Add("&About Video Downloadest…", null, (_, _) => ShowAbout());
+        menu.Items.Add(help);
+        MainMenuStrip = menu;
+        Controls.Add(menu);
+
         var header = new FlowLayoutPanel { Width = 510, Height = 52, WrapContents = false };
         var badge = new Label { Text = "●", ForeColor = Color.DarkOrange, Font = new Font("Segoe UI", 22, FontStyle.Bold), AutoSize = true, Margin = new Padding(0, 0, 14, 0) };
         header.Controls.Add(badge);
@@ -106,6 +113,15 @@ internal sealed class CompanionForm : Form
         layout.Controls.Add(bottom);
 
         Shown += async (_, _) => await PrepareHostAsync();
+    }
+
+    private void ShowAbout()
+    {
+        // ProductVersion comes from the release version embedded during publishing.
+        // Keep source revision/build metadata out of the user-facing version.
+        var version = Application.ProductVersion.Split('+')[0];
+        MessageBox.Show(this, $"Video Downloadest\nVersion {version}",
+            "About Video Downloadest", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private static Button Button(string text, Action action)
