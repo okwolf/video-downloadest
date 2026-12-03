@@ -3,6 +3,8 @@ using Microsoft.Win32;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -39,6 +41,7 @@ internal sealed class CompanionForm : Form
     private string nodeVersion = "";
     private string ffmpegVersion = "";
     private string? launchNote;
+    private CaptureLogForm? captureLogForm;
 
     public CompanionForm()
     {
@@ -84,7 +87,7 @@ internal sealed class CompanionForm : Form
         var extensionButtons = new FlowLayoutPanel { Width = 520, Height = 36, WrapContents = false };
         extensionButtons.Controls.Add(Button("Open Chrome extensions", OpenExtensionsPage));
         extensionButtons.Controls.Add(Button("Show extension folder", () => ShellOpen(extensionDirectory)));
-        extensionButtons.Controls.Add(Button("Copy folder path", () => Clipboard.SetText(extensionDirectory)));
+        extensionButtons.Controls.Add(Button("Copy folder path", CopyExtensionPath));
         layout.Controls.Add(extensionButtons);
         layout.Controls.Add(new Label { Text = "Chrome asks you to approve this local extension. This app does not change browser settings for you.", Width = 510, Height = 34, ForeColor = Color.DimGray });
         layout.Controls.Add(new Label { Text = "────────────────────────────────────────────────────────", ForeColor = Color.LightGray, AutoSize = true, Margin = new Padding(0, 6, 0, 8) });
@@ -95,7 +98,7 @@ internal sealed class CompanionForm : Form
         layout.Controls.Add(Button("Open folder", () => ShellOpen(capturesDirectory)));
         layout.Controls.Add(new Label { Text = "Node.js and FFmpeg are downloaded and updated by this app.", ForeColor = Color.DimGray, AutoSize = true, Margin = new Padding(0, 10, 0, 0) });
         var bottom = new FlowLayoutPanel { Width = 520, Height = 40, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
-        bottom.Controls.Add(Button("Open capture logs", () => ShellOpen(logPath)));
+        bottom.Controls.Add(Button("Open capture logs", ShowCaptureLogs));
         startButton.Click += async (_, _) => await PrepareHostAsync();
         bottom.Controls.Add(startButton);
         layout.Controls.Add(bottom);
@@ -349,6 +352,46 @@ internal sealed class CompanionForm : Form
         AppendLog($"Registered Chrome Native Messaging host at {manifest}. Node.js {nodeVersion}; FFmpeg {ffmpegVersion}.");
     }
 
+    private void ShowCaptureLogs()
+    {
+        if (captureLogForm is { IsDisposed: false })
+        {
+            captureLogForm.Activate();
+            return;
+        }
+        captureLogForm = new CaptureLogForm(logPath);
+        captureLogForm.FormClosed += (_, _) => captureLogForm = null;
+        captureLogForm.Show(this);
+    }
+
+    private void CopyExtensionPath()
+    {
+        try
+        {
+            // The clipboard can be temporarily locked by another app, especially in remote desktop sessions.
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(extensionDirectory, true, 5, 100);
+                    SetStatus("Extension path copied", "Paste the path into Chrome’s Load unpacked folder picker.");
+                    return;
+                }
+                catch (ExternalException) when (attempt < 3)
+                {
+                    Thread.Sleep(150);
+                }
+            }
+        }
+        catch (ExternalException ex)
+        {
+            AppendLog($"Could not copy extension path to the clipboard: {ex}");
+            MessageBox.Show(this,
+                "Windows could not access the clipboard. Close clipboard manager or remote desktop clipboard prompts, then try again.",
+                "Could not copy folder path", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void OpenExtensionsPage()
     {
         var chrome = new[] {
@@ -356,8 +399,16 @@ internal sealed class CompanionForm : Form
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe")
         }.FirstOrDefault(File.Exists);
-        if (chrome is not null) Process.Start(new ProcessStartInfo(chrome, "chrome://extensions") { UseShellExecute = false });
-        else Process.Start(new ProcessStartInfo("https://chrome.google.com/webstore/category/extensions") { UseShellExecute = true });
+        if (chrome is null)
+        {
+            MessageBox.Show(this, "Chrome could not be found. Open Chrome and enter chrome://extensions/ in the address bar.",
+                "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
+        start.ArgumentList.Add("--new-window");
+        start.ArgumentList.Add("chrome://extensions/");
+        Process.Start(start);
     }
 
     private static void ShellOpen(string path)
@@ -376,5 +427,72 @@ internal sealed class CompanionForm : Form
     {
         Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
         File.AppendAllText(logPath, $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+    }
+}
+
+
+internal sealed class CaptureLogForm : Form
+{
+    private const long MaxTailBytes = 1024 * 1024;
+    private readonly string logPath;
+    private readonly RichTextBox output = new()
+    {
+        Dock = DockStyle.Fill,
+        ReadOnly = true,
+        WordWrap = false,
+        DetectUrls = false,
+        Font = new Font("Consolas", 9),
+        BackColor = SystemColors.Window
+    };
+    private readonly System.Windows.Forms.Timer refreshTimer = new() { Interval = 500 };
+
+    public CaptureLogForm(string path)
+    {
+        logPath = path;
+        Text = "Video Downloadest — Capture logs";
+        StartPosition = FormStartPosition.CenterParent;
+        Width = 900;
+        Height = 600;
+        MinimumSize = new Size(500, 300);
+        Controls.Add(output);
+        refreshTimer.Tick += (_, _) => RefreshLog();
+        Shown += (_, _) => { RefreshLog(); refreshTimer.Start(); };
+        FormClosed += (_, _) => refreshTimer.Stop();
+    }
+
+    private void RefreshLog()
+    {
+        try
+        {
+            if (!File.Exists(logPath))
+            {
+                if (output.Text.Length == 0) output.Text = "Waiting for capture log messages…";
+                return;
+            }
+
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var truncated = stream.Length > MaxTailBytes;
+            if (truncated) stream.Seek(-MaxTailBytes, SeekOrigin.End);
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+            var content = reader.ReadToEnd();
+            if (truncated) content = "… earlier log entries omitted …" + Environment.NewLine + content;
+            if (content == output.Text) return;
+
+            var follow = output.SelectionStart >= output.TextLength - 1;
+            output.Text = content;
+            if (follow)
+            {
+                output.SelectionStart = output.TextLength;
+                output.ScrollToCaret();
+            }
+        }
+        catch (IOException)
+        {
+            // The native host may briefly hold the log while it appends a line.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            output.Text = "The capture log is not accessible. Check its file permissions.";
+        }
     }
 }
