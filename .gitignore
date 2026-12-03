@@ -1,5 +1,6 @@
 node_modules/
 dist/
+companion/mac/.build/
 buffers/
 completed/
 parts/

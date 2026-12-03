@@ -2,6 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+MAC_DIR="$ROOT/companion/mac"
 APP_VERSION="${APP_VERSION:-0.1.0}"
 APP="$ROOT/dist/Video Downloadest.app"
 CONTENTS="$APP/Contents"
@@ -10,19 +11,18 @@ CACHE_DIR="$ROOT/dist/module-cache"
 trap 'rm -rf "$CACHE_DIR" "$ROOT/dist/AppIcon.icns" "$ROOT/dist/AppIcon.iconset" "$ROOT/dist/generate-icon"' EXIT
 
 command -v swiftc >/dev/null || { echo "Xcode Command Line Tools are required." >&2; exit 1; }
+"$ROOT/scripts/check-swift-format.sh"
 
 rm -rf "$APP"
 mkdir -p "$ROOT/dist/module-cache" "$CONTENTS/MacOS" "$RESOURCES/NativeHost" "$RESOURCES/Extension"
 rm -rf "$CACHE_DIR"
 mkdir -p "$CACHE_DIR"
-swiftc -O -target arm64-apple-macosx13.0 \
-  -parse-as-library \
-  -module-cache-path "$CACHE_DIR" \
-  -framework AppKit -framework SwiftUI \
-  "$ROOT/companion/VideoDownloadestCompanion.swift" \
-  -o "$CONTENTS/MacOS/VideoDownloadestCompanion"
+swift build --package-path "$MAC_DIR" --configuration release \
+  --triple arm64-apple-macosx13.0 --product VideoDownloadestCompanion
+cp "$MAC_DIR/.build/arm64-apple-macosx/release/VideoDownloadestCompanion" \
+  "$CONTENTS/MacOS/VideoDownloadestCompanion"
 swiftc -O -module-cache-path "$CACHE_DIR" -framework AppKit \
-  "$ROOT/companion/generate-icon.swift" -o "$ROOT/dist/generate-icon"
+  "$MAC_DIR/generate-icon.swift" -o "$ROOT/dist/generate-icon"
 "$ROOT/dist/generate-icon" "$ROOT/dist/AppIcon.iconset"
 sips -s format icns "$ROOT/dist/AppIcon.iconset/icon_512x512.png" \
   --out "$ROOT/dist/AppIcon.icns" >/dev/null
