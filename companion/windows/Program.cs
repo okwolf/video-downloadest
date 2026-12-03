@@ -465,8 +465,21 @@ internal sealed class CompanionForm : Form
             for (var attempt = 0; attempt < 10 && GetForegroundWindow() != browser.MainWindowHandle; attempt++) Thread.Sleep(100);
             if (GetForegroundWindow() != browser.MainWindowHandle)
                 throw new InvalidOperationException("Windows did not activate the Chrome window.");
+            Thread.Sleep(500);
             SendKeys.SendWait("^l");
-            SendKeys.SendWait("chrome://extensions/");
+            Thread.Sleep(400);
+            if (CopyTextUsingClip("chrome://extensions/"))
+                SendKeys.SendWait("^v");
+            else
+            {
+                // Slow key delivery is a fallback for Windows sessions where clip.exe is blocked.
+                foreach (var character in "chrome://extensions/")
+                {
+                    SendKeys.SendWait(character.ToString());
+                    Thread.Sleep(80);
+                }
+            }
+            Thread.Sleep(300);
             SendKeys.SendWait("{ENTER}");
             AppendLog($"Navigated Chrome to chrome://extensions/ in {chrome}.");
         }
@@ -476,6 +489,27 @@ internal sealed class CompanionForm : Form
             MessageBox.Show(this, "Chrome opened, but the extensions page could not be selected. In Chrome, press Ctrl+L and enter chrome://extensions/.",
                 "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    private static bool CopyTextUsingClip(string value)
+    {
+        try
+        {
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo("clip.exe")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    CreateNoWindow = true
+                }
+            };
+            process.Start();
+            process.StandardInput.Write(value);
+            process.StandardInput.Close();
+            return process.WaitForExit(3000) && process.ExitCode == 0;
+        }
+        catch { return false; }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
