@@ -16,4 +16,6 @@ The Windows app registers `com.videodownloadest.host` under `HKCU\Software\Googl
 
 After an update, run the companion again to refresh the installed host and extension, then reload the extension and player page. Close capturing player tabs before updating the installed host. When upgrading from the old HTTP version, remove the old unpacked extension entry and load the revealed copy again. To uninstall, remove the unpacked Chrome extension, delete the `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.videodownloadest.host` registry key, and delete `%LOCALAPPDATA%\Video Downloadest`; saved videos remain in your Videos folder.
 
+Choose **Help → About Video Downloadest** to see the companion version. The executable also exposes its product and file versions in Windows Explorer under **Properties → Details**. Packaging with `-Version` embeds that release version in the companion (a leading `v` in release tags is removed); direct development builds default to `0.1.0`.
+
 The Windows CI job checks the packaged launcher with framed Native Messaging requests, binary chunk transfer, logging, and disconnect cleanup. Run the same check after packaging with `node scripts/check-windows-native-host.mjs`.
