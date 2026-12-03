@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Automation;
 
 namespace VideoDownloadestCompanion;
 
@@ -42,6 +43,7 @@ internal sealed class CompanionForm : Form
     private string ffmpegVersion = "";
     private string? launchNote;
     private CaptureLogForm? captureLogForm;
+    private bool openingExtensionsPage;
 
     public CompanionForm()
     {
@@ -85,7 +87,7 @@ internal sealed class CompanionForm : Form
         extensionPath.Text = extensionDirectory;
         layout.Controls.Add(extensionPath);
         var extensionButtons = new FlowLayoutPanel { Width = 520, Height = 36, WrapContents = false };
-        extensionButtons.Controls.Add(Button("Open Chrome extensions", OpenExtensionsPage));
+        extensionButtons.Controls.Add(Button("Open Chrome extensions", async () => await OpenExtensionsPageAsync()));
         extensionButtons.Controls.Add(Button("Show extension folder", () => ShellOpen(extensionDirectory)));
         extensionButtons.Controls.Add(Button("Copy folder path", CopyExtensionPath));
         layout.Controls.Add(extensionButtons);
@@ -426,8 +428,10 @@ internal sealed class CompanionForm : Form
         dialog.ShowDialog(this);
     }
 
-    private void OpenExtensionsPage()
+    private async Task OpenExtensionsPageAsync()
     {
+        if (openingExtensionsPage) return;
+        const string extensionsUrl = "chrome://extensions/";
         var chrome = new[] {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
@@ -439,55 +443,111 @@ internal sealed class CompanionForm : Form
                 "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
+        openingExtensionsPage = true;
         try
         {
             // Chrome accepts ordinary URLs at startup but may ignore chrome:// URLs when another
             // instance is already running. Open the browser, then navigate its active window.
-            Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
-            Process? browser = null;
-            for (var attempt = 0; attempt < 40 && browser is null; attempt++)
+            using var launch = Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
+            var window = IntPtr.Zero;
+            var browserId = 0;
+            for (var attempt = 0; attempt < 40 && window == IntPtr.Zero; attempt++)
             {
-                browser = Process.GetProcessesByName("chrome").FirstOrDefault(process =>
+                var browsers = Process.GetProcessesByName("chrome");
+                try
                 {
-                    try
+                    foreach (var browser in browsers)
                     {
-                        return process.MainWindowHandle != IntPtr.Zero &&
-                            string.Equals(process.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase);
+                        var handle = browser.MainWindowHandle;
+                        if (handle == IntPtr.Zero ||
+                            !string.Equals(browser.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase)) continue;
+                        browserId = browser.Id;
+                        window = handle;
+                        break;
                     }
-                    catch { return false; }
-                });
-                if (browser is null) Thread.Sleep(200);
-            }
-            if (browser is null) throw new InvalidOperationException("Chrome started, but its browser window could not be found.");
-
-            ShowWindow(browser.MainWindowHandle, 9); // SW_RESTORE
-            SetForegroundWindow(browser.MainWindowHandle);
-            for (var attempt = 0; attempt < 10 && GetForegroundWindow() != browser.MainWindowHandle; attempt++) Thread.Sleep(100);
-            if (GetForegroundWindow() != browser.MainWindowHandle)
-                throw new InvalidOperationException("Windows did not activate the Chrome window.");
-            Thread.Sleep(500);
-            SendKeys.SendWait("^l");
-            Thread.Sleep(400);
-            if (CopyTextUsingClip("chrome://extensions/"))
-                SendKeys.SendWait("^v");
-            else
-            {
-                // Slow key delivery is a fallback for Windows sessions where clip.exe is blocked.
-                foreach (var character in "chrome://extensions/")
-                {
-                    SendKeys.SendWait(character.ToString());
-                    Thread.Sleep(80);
                 }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // Chrome may replace one of its processes during startup.
+                }
+                finally
+                {
+                    foreach (var browser in browsers) browser.Dispose();
+                }
+                if (window == IntPtr.Zero) await Task.Delay(100);
             }
-            Thread.Sleep(300);
+            if (window == IntPtr.Zero) throw new InvalidOperationException("Chrome started, but its browser window could not be found.");
+
+            ShowWindow(window, 9); // SW_RESTORE
+            SetForegroundWindow(window);
+            for (var attempt = 0; attempt < 20 && GetForegroundWindow() != window; attempt++) await Task.Delay(50);
+            if (GetForegroundWindow() != window) throw new InvalidOperationException("Windows did not activate the Chrome window.");
+
+            // Retry Ctrl+L while Chrome is starting, then paste as soon as the omnibox reports focus.
+            var addressBarReady = false;
+            for (var attempt = 0; attempt < 12 && GetForegroundWindow() == window; attempt++)
+            {
+                SendKeys.SendWait("^l");
+                for (var poll = 0; poll < 5 && GetForegroundWindow() == window; poll++)
+                {
+                    addressBarReady = await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromSeconds(1));
+                    if (addressBarReady) break;
+                    await Task.Delay(50);
+                }
+                if (addressBarReady) break;
+            }
+
+            if (!addressBarReady || GetForegroundWindow() != window ||
+                !await Task.Run(() => CopyTextUsingClip(extensionsUrl)) ||
+                GetForegroundWindow() != window ||
+                !await Task.Run(() => IsAddressBarFocused(browserId)).WaitAsync(TimeSpan.FromSeconds(1)) ||
+                GetForegroundWindow() != window)
+                throw new InvalidOperationException("Chrome’s address bar or the clipboard did not become ready.");
+
+            SendKeys.SendWait("^v");
+            var urlPasted = false;
+            for (var attempt = 0; attempt < 20 && GetForegroundWindow() == window; attempt++)
+            {
+                urlPasted = await Task.Run(() => IsAddressBarFocused(browserId, extensionsUrl)).WaitAsync(TimeSpan.FromSeconds(1));
+                if (urlPasted) break;
+                await Task.Delay(50);
+            }
+            if (!urlPasted || GetForegroundWindow() != window)
+                throw new InvalidOperationException("Chrome did not confirm the extensions URL in its address bar.");
             SendKeys.SendWait("{ENTER}");
-            AppendLog($"Navigated Chrome to chrome://extensions/ in {chrome}.");
+            AppendLog($"Submitted {extensionsUrl} in {chrome}.");
         }
         catch (Exception ex)
         {
             AppendLog($"Could not navigate Chrome to the extensions page: {ex}");
-            MessageBox.Show(this, "Chrome opened, but the extensions page could not be selected. In Chrome, press Ctrl+L and enter chrome://extensions/.",
-                "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!IsDisposed)
+                MessageBox.Show(this, "Chrome opened, but the extensions page could not be selected. In Chrome, press Ctrl+L and enter chrome://extensions/.",
+                    "Open Chrome extensions", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            openingExtensionsPage = false;
+        }
+    }
+
+    private static bool IsAddressBarFocused(int browserId, string? expectedValue = null)
+    {
+        try
+        {
+            var element = AutomationElement.FocusedElement;
+            if (element is null) return false;
+            var state = element.Current;
+            if (state.ProcessId != browserId || state.ControlType != ControlType.Edit ||
+                !state.HasKeyboardFocus || !state.IsEnabled ||
+                (state.AcceleratorKey != "Ctrl+L" && state.Name != "Address and search bar"))
+                return false;
+            return element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) &&
+                pattern is ValuePattern value && !value.Current.IsReadOnly &&
+                (expectedValue is null || value.Current.Value == expectedValue);
+        }
+        catch (ElementNotAvailableException)
+        {
+            return false;
         }
     }
 
