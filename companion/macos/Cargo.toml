@@ -1,0 +1,9 @@
+[package]
+name = "videodownloadest-companion-macos"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow"] }
+epaint_default_fonts = "0.31.1"
+videodownloadest-companion-core = { path = "../rust-core" }

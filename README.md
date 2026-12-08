@@ -11,7 +11,9 @@ Captures MediaSource audio/video chunks through a Chromium extension and sends t
 
 ## Companion app (macOS developer build)
 
-The companion app registers the Native Messaging host with Chrome, reveals the unpacked extension directory, and opens the saved videos folder. Package it on Apple Silicon with `./scripts/package-companion-macos.sh`; this creates `dist/Video Downloadest-0.1.0.dmg` with an Applications shortcut and install guide. The app downloads the latest Apple Silicon Node.js LTS from nodejs.org and latest stable Apple Silicon FFmpeg build on first launch, verifies both archive checksums, and caches the runtimes per user. Future launches check for updates; a cached runtime is used if an update service is unavailable. See [companion/README.md](companion/README.md) for release signing and notarization.
+The Rust companion app registers the Native Messaging host with Chrome, reveals the unpacked extension directory, and opens the saved videos folder. Package it on Apple Silicon with `./scripts/package-companion-macos.sh`; this creates `dist/Video Downloadest-0.1.0.dmg` with an Applications shortcut and install guide. The app downloads the latest Apple Silicon Node.js LTS from nodejs.org and latest stable Apple Silicon FFmpeg build on first launch, verifies both archive checksums, and caches the runtimes per user. Future launches check for updates; a cached runtime is used if an update service is unavailable. See [companion/README.md](companion/README.md) for release signing and notarization.
+
+For Rust and Xcode setup and local build commands, see [the macOS Rust build guide](companion/RUST_BUILDING.md).
 
 ### Test from source without building the companion
 

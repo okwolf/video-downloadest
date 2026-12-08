@@ -7,3 +7,4 @@ parts/
 .DS_Store
 companion/**/bin/
 companion/**/obj/
+companion/target/
