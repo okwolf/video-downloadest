@@ -2,7 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-MAC_DIR="$ROOT/companion/mac"
+MACOS_DIR="$ROOT/companion/macos"
 APP_VERSION="${APP_VERSION:-0.1.0}"
 APP="$ROOT/dist/Video Downloadest.app"
 CONTENTS="$APP/Contents"
@@ -13,7 +13,7 @@ trap 'rm -rf "$CACHE_DIR" "$ROOT/dist/AppIcon.icns" "$ROOT/dist/AppIcon.iconset"
 
 command -v swiftc >/dev/null || { echo "Xcode Command Line Tools are required." >&2; exit 1; }
 command -v cargo >/dev/null || { echo "Install Rust with rustup and Xcode Command Line Tools to build the macOS companion." >&2; exit 1; }
-"$ROOT/scripts/check-swift-format.sh"
+"$ROOT/scripts/check-macos-icon-format.sh"
 "$ROOT/scripts/check-rust-format.sh"
 
 rm -rf "$APP"
@@ -26,7 +26,7 @@ cargo build --manifest-path "$ROOT/companion/Cargo.toml" \
 cp "$ROOT/companion/target/aarch64-apple-darwin/release/videodownloadest-companion-macos" \
   "$CONTENTS/MacOS/VideoDownloadestCompanion"
 swiftc -O -module-cache-path "$CACHE_DIR" -framework AppKit \
-  "$MAC_DIR/generate-icon.swift" -o "$ROOT/dist/generate-icon"
+  "$MACOS_DIR/generate-icon.swift" -o "$ROOT/dist/generate-icon"
 "$ROOT/dist/generate-icon" "$ROOT/dist/AppIcon.iconset"
 sips -s format icns "$ROOT/dist/AppIcon.iconset/icon_512x512.png" \
   --out "$ROOT/dist/AppIcon.icns" >/dev/null

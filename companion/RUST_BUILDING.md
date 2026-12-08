@@ -5,7 +5,7 @@ This guide builds the Apple Silicon macOS companion from source. The build produ
 ## Requirements
 
 - An Apple Silicon Mac running macOS 13 or newer.
-- Xcode Command Line Tools. They provide the macOS SDK, linker, `swiftc`, `sips`, and `codesign` used by the app and icon packaging steps. Install them with:
+- Xcode Command Line Tools. They provide the macOS SDK, linker, `swiftc` for app icon generation, `sips`, and `codesign` used by packaging. Install them with:
 
   ```sh
   xcode-select --install
