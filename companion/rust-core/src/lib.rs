@@ -36,7 +36,23 @@ impl SetupPaths {
             logs: home.join("Library/Logs/Video Downloadest/native-host.log"),
         }
     }
+
+    pub fn windows(local: &Path, profile: &Path) -> Self {
+        let support = local.join("Video Downloadest");
+        Self {
+            home: profile.to_path_buf(),
+            extension: support.join("Extension"),
+            app_support: support.clone(),
+            captures: profile.join("Videos/Video Downloadest/completed"),
+            logs: support.join("Logs/native-host.log"),
+        }
+    }
 }
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::prepare_windows;
 
 #[derive(Debug, Clone)]
 pub struct Update {
@@ -618,9 +634,18 @@ fn native_host_manifest(launcher: &Path) -> serde_json::Value {
 }
 
 pub fn resource_root() -> PathBuf {
-    resource_root_for(std::env::var_os("VIDEO_DOWNLOADEST_RESOURCES").map(PathBuf::from))
+    let override_path = std::env::var_os("VIDEO_DOWNLOADEST_RESOURCES").map(PathBuf::from);
+    #[cfg(windows)]
+    let default_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    #[cfg(not(windows))]
+    let default_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    override_path.unwrap_or(default_path)
 }
 
+#[cfg(test)]
 fn resource_root_for(override_path: Option<PathBuf>) -> PathBuf {
     override_path.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
