@@ -1,9 +1,9 @@
 node_modules/
 dist/
-companion/mac/.build/
 buffers/
 completed/
 parts/
 .DS_Store
 companion/**/bin/
 companion/**/obj/
+companion/target/

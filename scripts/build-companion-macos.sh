@@ -2,32 +2,25 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-MAC_DIR="$ROOT/companion/mac"
 APP_VERSION="${APP_VERSION:-0.1.0}"
 APP="$ROOT/dist/Video Downloadest.app"
 CONTENTS="$APP/Contents"
 RESOURCES="$CONTENTS/Resources"
-CACHE_DIR="$ROOT/dist/module-cache"
-trap 'rm -rf "$CACHE_DIR" "$ROOT/dist/AppIcon.icns" "$ROOT/dist/AppIcon.iconset" "$ROOT/dist/generate-icon"' EXIT
+rm -rf "$ROOT/dist/status-icons"
 
-command -v swiftc >/dev/null || { echo "Xcode Command Line Tools are required." >&2; exit 1; }
-"$ROOT/scripts/check-swift-format.sh"
+command -v cargo >/dev/null || { echo "Install Rust with rustup and Xcode Command Line Tools to build the macOS companion." >&2; exit 1; }
+"$ROOT/scripts/check-rust-format.sh"
+npm --prefix "$ROOT" run build:icons
 
 rm -rf "$APP"
-mkdir -p "$ROOT/dist/module-cache" "$CONTENTS/MacOS" "$RESOURCES/NativeHost" "$RESOURCES/Extension"
-rm -rf "$CACHE_DIR"
-mkdir -p "$CACHE_DIR"
-swift build --package-path "$MAC_DIR" --configuration release \
-  --triple arm64-apple-macosx13.0 --product VideoDownloadestCompanion
-cp "$MAC_DIR/.build/arm64-apple-macosx/release/VideoDownloadestCompanion" \
+mkdir -p "$CONTENTS/MacOS" "$RESOURCES/NativeHost" "$RESOURCES/Extension"
+cargo build --manifest-path "$ROOT/companion/Cargo.toml" \
+  --package videodownloadest-companion-macos --release \
+  --target aarch64-apple-darwin
+cp "$ROOT/companion/target/aarch64-apple-darwin/release/videodownloadest-companion-macos" \
   "$CONTENTS/MacOS/VideoDownloadestCompanion"
-swiftc -O -module-cache-path "$CACHE_DIR" -framework AppKit \
-  "$MAC_DIR/generate-icon.swift" -o "$ROOT/dist/generate-icon"
-"$ROOT/dist/generate-icon" "$ROOT/dist/AppIcon.iconset"
-sips -s format icns "$ROOT/dist/AppIcon.iconset/icon_512x512.png" \
-  --out "$ROOT/dist/AppIcon.icns" >/dev/null
 cp "$ROOT/dist/AppIcon.icns" "$RESOURCES/AppIcon.icns"
-rm -rf "$ROOT/dist/AppIcon.iconset" "$ROOT/dist/generate-icon"
+cp "$ROOT/dist/AppIcon.png" "$RESOURCES/AppIcon.png"
 
 cp "$ROOT/native-host/capture-store.js" "$ROOT/native-host/native-host.js" \
   "$ROOT/native-host/native-host-launcher.sh" "$ROOT/package.json" "$RESOURCES/NativeHost/"
@@ -60,5 +53,5 @@ else
   codesign --force --deep --sign - "$APP"
   echo "Built $APP (Apple Silicon; $APP_VERSION; local ad hoc signature)."
 fi
-echo "The app downloads the latest Apple Silicon Node.js LTS on first launch."
+echo "The Rust app downloads the latest Apple Silicon Node.js LTS on first launch."
 echo "The app downloads the latest stable Apple Silicon FFmpeg build on first launch."

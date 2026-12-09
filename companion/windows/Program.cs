@@ -48,6 +48,7 @@ internal sealed class CompanionForm : Form
     public CompanionForm()
     {
         Text = "Video Downloadest";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(570, 650);
         MinimumSize = new Size(570, 650);
