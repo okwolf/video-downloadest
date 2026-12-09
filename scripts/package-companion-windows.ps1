@@ -34,6 +34,7 @@ New-Item (Join-Path $App "NativeHost") -ItemType Directory -Force | Out-Null
 $BuildFolder = if ($Configuration -eq "Release") { "release" } else { "debug" }
 $Binary = Join-Path $Root "companion\target\$RuntimeIdentifier\$BuildFolder\videodownloadest-companion-windows.exe"
 Copy-Item $Binary (Join-Path $App "VideoDownloadestCompanion.exe")
+Copy-Item (Join-Path $Root "companion\windows\VideoDownloadestCompanion.exe.manifest") (Join-Path $App "VideoDownloadestCompanion.exe.manifest")
 $Bridge = Join-Path $Root "companion\target\$RuntimeIdentifier\$BuildFolder\VideoDownloadestNativeHost.exe"
 Copy-Item $Bridge (Join-Path $App "NativeHost")
 Copy-Item (Join-Path $Root "native-host\native-host.js") (Join-Path $App "NativeHost")

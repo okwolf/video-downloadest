@@ -1,13 +1,22 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(windows)]
 mod app {
     use eframe::egui;
     use std::{
+        os::windows::process::CommandExt,
         path::PathBuf,
         process::Command,
         sync::mpsc::{self, Receiver, Sender},
         thread,
     };
     use videodownloadest_companion_core::{prepare_windows, SetupPaths, Update};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn open_chrome_extensions() -> Result<(), String> {
+        super::browser::open_extensions()
+    }
 
     struct App {
         paths: SetupPaths,
@@ -68,6 +77,7 @@ mod app {
         fn clipboard(&mut self) {
             let result = Command::new("powershell.exe")
                 .args(["-NoProfile", "-Command", "Set-Clipboard -Value $input"])
+                .creation_flags(CREATE_NO_WINDOW)
                 .stdin(std::process::Stdio::piped())
                 .spawn();
             match result {
@@ -147,7 +157,7 @@ mod app {
             ui.horizontal(|ui| { let (icon,color)=if self.failed { ("⚠️",egui::Color32::YELLOW) } else if self.busy { ("🔄",egui::Color32::LIGHT_BLUE) } else { ("✅",egui::Color32::LIGHT_GREEN) }; ui.label(egui::RichText::new(icon).size(22.0).color(color)); ui.label(egui::RichText::new(&self.status).strong().size(16.0)); });
             ui.label(&self.detail); if let Some(label)=&self.download { ui.add_space(4.0); ui.label(label); } if let Some(p)=self.progress { ui.add(egui::ProgressBar::new(p).show_percentage()); }
             ui.separator(); ui.heading("Add the extension to Chrome"); ui.label("1. Copy the extension folder path below.\n2. Open chrome://extensions in Chrome and turn on Developer mode.\n3. Choose Load unpacked, paste the path, then select the folder."); ui.monospace(self.paths.extension.display().to_string());
-            ui.horizontal(|ui| { if ui.button("Open Chrome extensions").clicked() { let _=Command::new("cmd").args(["/C","start","","chrome://extensions/"]).spawn(); } if ui.button("Show extension folder").clicked() { Self::open(&self.paths.extension); } if ui.button("Copy folder path").clicked() { self.clipboard(); } });
+            ui.horizontal(|ui| { if ui.button("Open Chrome extensions").clicked() { if let Err(error) = open_chrome_extensions() { self.status = "Could not open Chrome extensions".into(); self.detail = error; } } if ui.button("Show extension folder").clicked() { Self::open(&self.paths.extension); } if ui.button("Copy folder path").clicked() { self.clipboard(); } });
             ui.label("Chrome asks you to approve this local extension. This app does not change browser settings for you."); ui.separator(); ui.heading("Saved videos"); ui.monospace(self.paths.captures.display().to_string()); if ui.button("Open saved videos").clicked() { Self::open(&self.paths.captures); }
             ui.label("Node.js and FFmpeg are downloaded and updated by this app."); ui.horizontal(|ui| { if ui.button("Open capture logs").clicked() { Self::open(self.paths.logs.parent().unwrap_or(&self.paths.logs)); } if self.failed && !self.busy && ui.button("Retry setup").clicked() { self.busy=true; self.failed=false; self.start(); } });
         });
@@ -175,6 +185,7 @@ mod fallback {
     use std::{
         ffi::OsStr,
         os::windows::ffi::OsStrExt,
+        os::windows::process::CommandExt,
         path::PathBuf,
         process::Command,
         ptr,
@@ -182,18 +193,23 @@ mod fallback {
         thread,
     };
     use videodownloadest_companion_core::{prepare_windows, SetupPaths, Update};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        Graphics::Gdi::UpdateWindow,
+        Graphics::Gdi::{
+            GetStockObject, SetBkMode, SetTextColor, UpdateWindow, DEFAULT_GUI_FONT, HDC,
+            NULL_BRUSH, TRANSPARENT,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::Input::KeyboardAndMouse::EnableWindow,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
-            KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW,
-            SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-            GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY,
-            WM_NCCREATE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU,
-            WS_VISIBLE,
+            KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
+            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW,
+            CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND,
+            WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_NCCREATE, WM_SETFONT, WM_TIMER, WNDCLASSW,
+            WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
         },
     };
 
@@ -257,7 +273,7 @@ mod fallback {
     ) -> HWND {
         let class = text(class);
         let label = text(label);
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
             label.as_ptr(),
@@ -270,7 +286,14 @@ mod fallback {
             id as HMENU,
             GetModuleHandleW(ptr::null()),
             ptr::null(),
-        )
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETFONT,
+            GetStockObject(DEFAULT_GUI_FONT) as usize,
+            1,
+        );
+        hwnd
     }
 
     unsafe extern "system" fn window_proc(
@@ -286,6 +309,11 @@ mod fallback {
         }
         let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
         match msg {
+            WM_CTLCOLORSTATIC => {
+                SetBkMode(wparam as HDC, TRANSPARENT as i32);
+                SetTextColor(wparam as HDC, 0x002D2824);
+                GetStockObject(NULL_BRUSH) as LRESULT
+            }
             WM_CREATE => {
                 child(hwnd, "STATIC", "Video Downloadest", 0, 18, 14, 500, 28);
                 let status = child(
@@ -413,9 +441,10 @@ mod fallback {
                 let state = &mut *data;
                 match id {
                     OPEN_EXT => {
-                        let _ = Command::new("cmd")
-                            .args(["/C", "start", "", "chrome://extensions/"])
-                            .spawn();
+                        if let Err(error) = super::browser::open_extensions() {
+                            state.status = "Could not open Chrome extensions".into();
+                            state.detail = error;
+                        }
                     }
                     x if x == OPEN_EXT + 10 => {
                         let _ = Command::new("explorer.exe")
@@ -430,6 +459,7 @@ mod fallback {
                     COPY_PATH => {
                         let result = Command::new("powershell.exe")
                             .args(["-NoProfile", "-Command", "Set-Clipboard -Value $input"])
+                            .creation_flags(CREATE_NO_WINDOW)
                             .stdin(std::process::Stdio::piped())
                             .spawn();
                         if let Ok(mut child) = result {
@@ -438,8 +468,16 @@ mod fallback {
                                 let _ = stdin
                                     .write_all(state.paths.extension.to_string_lossy().as_bytes());
                             }
+                            if child.wait().is_ok_and(|status| status.success()) {
+                                state.status = "Extension path copied".into();
+                                state.detail =
+                                    "Paste it into Chrome’s Load unpacked folder picker.".into();
+                            } else {
+                                state.detail = "Could not copy the extension folder path.".into();
+                            }
+                        } else {
+                            state.detail = "Could not start the Windows clipboard helper.".into();
                         }
-                        state.status = "Extension path copied".into();
                     }
                     2010 => {
                         let _ = Command::new("explorer.exe")
@@ -490,6 +528,7 @@ mod fallback {
                 hInstance: instance,
                 lpszClassName: class.as_ptr(),
                 hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+                hbrBackground: GetStockObject(windows_sys::Win32::Graphics::Gdi::WHITE_BRUSH) as _,
                 ..std::mem::zeroed()
             };
             if RegisterClassW(&wc) == 0 {
@@ -528,10 +567,55 @@ mod fallback {
 #[cfg(windows)]
 fn main() {
     if let Err(error) = app::run() {
-        eprintln!("GPU-rendered window unavailable ({error}); starting native Windows fallback.");
         if let Err(fallback_error) = fallback::run() {
-            eprintln!("Could not start native Windows fallback: {fallback_error}");
+            let message =
+                format!("The companion could not open its window.\n\n{error}\n{fallback_error}");
+            let wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = "Video Downloadest".encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    std::ptr::null_mut(),
+                    wide.as_ptr(),
+                    title.as_ptr(),
+                    windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR
+                        | windows_sys::Win32::UI::WindowsAndMessaging::MB_OK,
+                );
+            }
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod browser {
+    use std::{env, path::PathBuf, process::Command};
+
+    pub fn open_extensions() -> Result<(), String> {
+        let mut candidates = Vec::new();
+        for key in [
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "ProgramW6432",
+        ] {
+            if let Some(root) = env::var_os(key) {
+                candidates.push(PathBuf::from(root).join("Google/Chrome/Application/chrome.exe"));
+            }
+        }
+        candidates.push(PathBuf::from(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ));
+        candidates.push(PathBuf::from(
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ));
+        if let Some(chrome) = candidates.into_iter().find(|path| path.is_file()) {
+            Command::new(chrome)
+                .arg("chrome://extensions/")
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| format!("Chrome could not be started: {error}"))
+        } else {
+            Err("Google Chrome was not found. Open Chrome, then enter chrome://extensions in its address bar.".into())
         }
     }
 }
