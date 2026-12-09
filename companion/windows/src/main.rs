@@ -159,6 +159,7 @@ mod app {
         eframe::run_native(
             "Video Downloadest",
             eframe::NativeOptions {
+                renderer: eframe::Renderer::Wgpu,
                 viewport: egui::ViewportBuilder::default()
                     .with_inner_size([570.0, 650.0])
                     .with_min_inner_size([520.0, 600.0]),
