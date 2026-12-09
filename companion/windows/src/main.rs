@@ -171,8 +171,369 @@ mod app {
 }
 
 #[cfg(windows)]
-fn main() -> eframe::Result {
-    app::run()
+mod fallback {
+    use std::{
+        ffi::OsStr,
+        os::windows::ffi::OsStrExt,
+        path::PathBuf,
+        process::Command,
+        ptr,
+        sync::mpsc::{self, Receiver, Sender},
+        thread,
+    };
+    use videodownloadest_companion_core::{prepare_windows, SetupPaths, Update};
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Gdi::UpdateWindow,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::Input::KeyboardAndMouse::EnableWindow,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
+            KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW,
+            SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+            GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY,
+            WM_NCCREATE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU,
+            WS_VISIBLE,
+        },
+    };
+
+    const STATUS: isize = 1001;
+    const DETAIL: isize = 1002;
+    const EXT_PATH: isize = 1003;
+    const CAPTURE_PATH: isize = 1004;
+    const OPEN_EXT: usize = 2001;
+    const OPEN_CAPTURES: usize = 2002;
+    const COPY_PATH: usize = 2003;
+    const RETRY: usize = 2004;
+    const TIMER: usize = 1;
+
+    struct State {
+        paths: SetupPaths,
+        status: String,
+        detail: String,
+        updates: Receiver<Update>,
+        tx: Sender<Update>,
+        result: Option<Receiver<Result<videodownloadest_companion_core::SetupResult, String>>>,
+        busy: bool,
+        failed: bool,
+        status_hwnd: HWND,
+        detail_hwnd: HWND,
+        retry_hwnd: HWND,
+    }
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(Some(0)).collect()
+    }
+    fn text(s: &str) -> Vec<u16> {
+        wide(OsStr::new(s))
+    }
+
+    fn start(state: &mut State) {
+        let paths = state.paths.clone();
+        let (tx, rx) = mpsc::channel();
+        state.result = Some(rx);
+        let updates = state.tx.clone();
+        state.busy = true;
+        state.failed = false;
+        state.status = "Preparing capture host…".into();
+        state.detail = "Preparing the local capture host for Chrome.".into();
+        thread::spawn(move || {
+            let result = prepare_windows(&paths, &mut |update| {
+                let _ = updates.send(update);
+            });
+            let _ = tx.send(result);
+        });
+    }
+
+    unsafe fn child(
+        parent: HWND,
+        class: &str,
+        label: &str,
+        id: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> HWND {
+        let class = text(class);
+        let label = text(label);
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            label.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            id as HMENU,
+            GetModuleHandleW(ptr::null()),
+            ptr::null(),
+        )
+    }
+
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCCREATE {
+            let create =
+                &*(lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+        }
+        let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        match msg {
+            WM_CREATE => {
+                child(hwnd, "STATIC", "Video Downloadest", 0, 18, 14, 500, 28);
+                let status = child(
+                    hwnd,
+                    "STATIC",
+                    "Preparing capture host…",
+                    STATUS as isize,
+                    18,
+                    50,
+                    530,
+                    24,
+                );
+                let detail = child(
+                    hwnd,
+                    "STATIC",
+                    "Preparing the local capture host for Chrome.",
+                    DETAIL as isize,
+                    18,
+                    78,
+                    530,
+                    70,
+                );
+                child(hwnd, "STATIC", "Extension folder", 0, 18, 158, 530, 20);
+                let ext_path = child(hwnd, "STATIC", "", EXT_PATH, 18, 180, 530, 40);
+                child(
+                    hwnd,
+                    "BUTTON",
+                    "Open Chrome extensions",
+                    OPEN_EXT as isize,
+                    18,
+                    226,
+                    180,
+                    28,
+                );
+                child(
+                    hwnd,
+                    "BUTTON",
+                    "Show extension folder",
+                    OPEN_EXT as isize + 10,
+                    204,
+                    226,
+                    180,
+                    28,
+                );
+                child(
+                    hwnd,
+                    "BUTTON",
+                    "Copy folder path",
+                    COPY_PATH as isize,
+                    390,
+                    226,
+                    150,
+                    28,
+                );
+                child(hwnd, "STATIC", "Saved videos", 0, 18, 270, 530, 20);
+                let capture_path = child(hwnd, "STATIC", "", CAPTURE_PATH, 18, 292, 530, 40);
+                child(
+                    hwnd,
+                    "BUTTON",
+                    "Open saved videos",
+                    OPEN_CAPTURES as isize,
+                    18,
+                    338,
+                    180,
+                    28,
+                );
+                child(hwnd, "BUTTON", "Open capture logs", 2010, 204, 338, 180, 28);
+                let retry = child(
+                    hwnd,
+                    "BUTTON",
+                    "Retry setup",
+                    RETRY as isize,
+                    390,
+                    338,
+                    150,
+                    28,
+                );
+                let _ = (status, detail);
+                if !data.is_null() {
+                    (*data).status_hwnd = status;
+                    (*data).detail_hwnd = detail;
+                    (*data).retry_hwnd = retry;
+                    let ext = text(&(*data).paths.extension.display().to_string());
+                    let captures = text(&(*data).paths.captures.display().to_string());
+                    SetWindowTextW(ext_path, ext.as_ptr());
+                    SetWindowTextW(capture_path, captures.as_ptr());
+                    start(&mut *data);
+                }
+                SetTimer(hwnd, TIMER, 150, None);
+                0
+            }
+            WM_TIMER if !data.is_null() => {
+                let state = &mut *data;
+                while let Ok(update) = state.updates.try_recv() {
+                    state.status = update.status;
+                    state.detail = update.detail;
+                }
+                if let Some(rx) = &state.result {
+                    if let Ok(result) = rx.try_recv() {
+                        state.result = None;
+                        state.busy = false;
+                        match result {
+                            Ok(info) => {
+                                state.failed = false;
+                                state.status = "Ready to capture".into();
+                                state.detail = format!("{}Load or reload the extension, then reload the player page. Chrome starts the capture host when needed.\nNode.js {} · FFmpeg {}", info.note.map(|n| format!("{n} ")).unwrap_or_default(), info.node_version, info.ffmpeg_version);
+                            }
+                            Err(error) => {
+                                state.failed = true;
+                                state.status = "Could not prepare the capture host".into();
+                                state.detail = format!("{error}\nCheck your connection, then retry setup. Open capture logs for details.");
+                            }
+                        }
+                    }
+                }
+                let status = text(&state.status);
+                let detail = text(&state.detail);
+                SetWindowTextW(state.status_hwnd, status.as_ptr());
+                SetWindowTextW(state.detail_hwnd, detail.as_ptr());
+                EnableWindow(state.retry_hwnd, (!state.busy && state.failed) as i32);
+                0
+            }
+            WM_COMMAND if !data.is_null() => {
+                let id = (wparam & 0xffff) as usize;
+                let state = &mut *data;
+                match id {
+                    OPEN_EXT => {
+                        let _ = Command::new("cmd")
+                            .args(["/C", "start", "", "chrome://extensions/"])
+                            .spawn();
+                    }
+                    x if x == OPEN_EXT + 10 => {
+                        let _ = Command::new("explorer.exe")
+                            .arg(&state.paths.extension)
+                            .spawn();
+                    }
+                    OPEN_CAPTURES => {
+                        let _ = Command::new("explorer.exe")
+                            .arg(&state.paths.captures)
+                            .spawn();
+                    }
+                    COPY_PATH => {
+                        let result = Command::new("powershell.exe")
+                            .args(["-NoProfile", "-Command", "Set-Clipboard -Value $input"])
+                            .stdin(std::process::Stdio::piped())
+                            .spawn();
+                        if let Ok(mut child) = result {
+                            use std::io::Write;
+                            if let Some(stdin) = child.stdin.as_mut() {
+                                let _ = stdin
+                                    .write_all(state.paths.extension.to_string_lossy().as_bytes());
+                            }
+                        }
+                        state.status = "Extension path copied".into();
+                    }
+                    2010 => {
+                        let _ = Command::new("explorer.exe")
+                            .arg(state.paths.logs.parent().unwrap_or(&state.paths.logs))
+                            .spawn();
+                    }
+                    x if x == RETRY && !state.busy => start(state),
+                    _ => {}
+                }
+                0
+            }
+            WM_DESTROY => {
+                KillTimer(hwnd, TIMER);
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    pub fn run() -> Result<(), String> {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let profile = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let (tx, updates) = mpsc::channel();
+        let mut state = Box::new(State {
+            paths: SetupPaths::windows(&local, &profile),
+            status: String::new(),
+            detail: String::new(),
+            updates,
+            tx,
+            result: None,
+            busy: false,
+            failed: false,
+            status_hwnd: ptr::null_mut(),
+            detail_hwnd: ptr::null_mut(),
+            retry_hwnd: ptr::null_mut(),
+        });
+        unsafe {
+            let instance = GetModuleHandleW(ptr::null());
+            let class = text("VideoDownloadestFallback");
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance,
+                lpszClassName: class.as_ptr(),
+                hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+                ..std::mem::zeroed()
+            };
+            if RegisterClassW(&wc) == 0 {
+                return Err("Could not register the native window class".into());
+            }
+            let title = text("Video Downloadest");
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                590,
+                430,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                &mut *state as *mut State as *mut _,
+            );
+            if hwnd.is_null() {
+                return Err("Could not open the native companion window".into());
+            }
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn main() {
+    if let Err(error) = app::run() {
+        eprintln!("GPU-rendered window unavailable ({error}); starting native Windows fallback.");
+        if let Err(fallback_error) = fallback::run() {
+            eprintln!("Could not start native Windows fallback: {fallback_error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(not(windows))]
