@@ -1,11 +1,24 @@
 use serde_json::Value;
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     thread,
 };
+
+fn forward<R: Read, W: Write>(mut source: R, mut destination: W) -> io::Result<()> {
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        destination.write_all(&buffer[..count])?;
+        // Chrome waits for complete Native Messaging frames; don't hold them in stdout's buffer.
+        destination.flush()?;
+    }
+}
 
 fn config_value<'a>(config: &'a Value, name: &str) -> Result<&'a str, String> {
     config
@@ -63,7 +76,7 @@ fn run() -> Result<ExitStatus, String> {
         .ok_or("Could not open capture host stdout.")?;
     let output = thread::spawn(move || {
         let mut chrome = io::stdout().lock();
-        io::copy(&mut child_stdout, &mut chrome).map(|_| ())
+        forward(&mut child_stdout, &mut chrome)
     });
     let mut child_stderr = child
         .stderr
@@ -71,7 +84,7 @@ fn run() -> Result<ExitStatus, String> {
         .ok_or("Could not open capture host stderr.")?;
     let errors = thread::spawn(move || {
         let mut chrome = io::stderr().lock();
-        io::copy(&mut child_stderr, &mut chrome).map(|_| ())
+        forward(&mut child_stderr, &mut chrome)
     });
 
     let status = child.wait().map_err(|e| e.to_string())?;
