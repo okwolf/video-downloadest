@@ -70,8 +70,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check icon generator formatting
-        run: scripts/check-macos-icon-format.sh
+      - name: Generate shared macOS and Windows app icons
+        run: npm run build:icons
 
       - name: Check Rust formatting
         run: npm run check:rust-format

@@ -12,6 +12,15 @@ $Dist = Join-Path $Root "dist\windows"
 $App = Join-Path $Dist "Video Downloadest"
 $Zip = Join-Path $Dist "Video Downloadest-$Version-windows-x64.zip"
 
+Push-Location $Root
+try {
+    npm run build:icons
+    if ($LASTEXITCODE -ne 0) { throw "Icon generation failed (exit $LASTEXITCODE)." }
+}
+finally {
+    Pop-Location
+}
+
 Remove-Item $App -Recurse -Force -ErrorAction SilentlyContinue
 New-Item $App -ItemType Directory -Force | Out-Null
 dotnet publish $Project -c $Configuration -r $RuntimeIdentifier --self-contained false -p:PublishSingleFile=true "-p:Version=$BuildVersion" -o $App

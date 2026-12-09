@@ -5,7 +5,7 @@ This guide builds the Apple Silicon macOS companion from source. The build produ
 ## Requirements
 
 - An Apple Silicon Mac running macOS 13 or newer.
-- Xcode Command Line Tools. They provide the macOS SDK, linker, `swiftc` for app icon generation, `sips`, and `codesign` used by packaging. Install them with:
+- Xcode Command Line Tools. They provide the macOS SDK, linker, and `codesign` used by packaging. Install them with:
 
   ```sh
   xcode-select --install
@@ -23,6 +23,12 @@ This guide builds the Apple Silicon macOS companion from source. The build produ
   rustc --version
   cargo --version
   rustup show active-toolchain
+  ```
+
+- Node.js 22 or newer and npm dependencies. The app icon has one shared SVG source, rasterized and packaged for macOS and Windows by the Node build script. Install dependencies from the repository root:
+
+  ```sh
+  npm ci
   ```
 
 - The Rust target `aarch64-apple-darwin`. Rustup normally installs the native target on an Apple Silicon Mac. If Cargo reports that the target is missing, add it with:
@@ -80,7 +86,7 @@ Run the repository build script from any working directory:
 ./scripts/build-companion-macos.sh
 ```
 
-It builds the Rust executable, generates the app icon, copies the extension and native host resources, assembles `Info.plist`, and ad hoc signs the app for local use. The result is:
+It builds the Rust executable, generates the PNG, ICNS, and ICO app icons from `companion/assets/app-icon.svg`, copies the extension and native host resources, assembles `Info.plist`, and ad hoc signs the app for local use. The result is:
 
 ```text
 dist/Video Downloadest.app

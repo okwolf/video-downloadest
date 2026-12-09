@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "check:syntax": "node scripts/check-js-syntax.mjs",
+    "build:icons": "node scripts/build-app-icons.mjs",
     "check:rust-format": "sh scripts/check-rust-format.sh",
     "format:rust": "sh scripts/format-rust.sh",
     "test": "node --test",
@@ -16,5 +17,9 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": ""
+  "description": "",
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "png2icons": "2.0.1"
+  }
 }
