@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust-core", "macos", "windows"]
+members = ["rust-core", "macos", "windows", "native-host-bridge"]
 resolver = "2"
 
 [profile.release]

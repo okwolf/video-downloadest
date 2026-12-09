@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-// Exercise the actual packaged .NET bridge and JS host without modifying user registration.
+// Exercise the actual packaged Rust bridge and JS host without modifying user registration.
 const source = path.resolve(process.argv[2] || 'dist/windows/Video Downloadest/NativeHost');
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'Video Downloadest host test '));
 let child;
