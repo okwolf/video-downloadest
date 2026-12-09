@@ -509,9 +509,8 @@ mod tests {
         assert!(app.detail.contains("Using cached Node.js v24.11.1."));
         assert!(app.detail.contains("Node.js v24.11.1"));
         assert!(app.detail.contains("FFmpeg 2026.10.1"));
-        assert!(app
-            .detail
-            .contains("/Users/example/Videos/Video Downloadest/completed"));
+        let detail_path = app.detail.replace('\\', "/");
+        assert!(detail_path.contains("/Users/example/Videos/Video Downloadest/completed"));
         assert!(!app.busy);
         assert!(!app.failed);
         assert_eq!(app.download, None);
