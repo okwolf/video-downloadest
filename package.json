@@ -5,11 +5,11 @@
   "scripts": {
     "check:syntax": "node scripts/check-js-syntax.mjs",
     "build:icons": "node scripts/build-app-icons.mjs",
-    "check:rust-format": "sh scripts/check-rust-format.sh",
-    "format:rust": "sh scripts/format-rust.sh",
     "test": "node --test",
-    "test:rust": "sh scripts/test-rust.sh",
-    "test:browser": "node scripts/browser-check.mjs"
+    "test:browser": "node scripts/browser-check.mjs",
+    "test:swift": "swift test --package-path companion/mac",
+    "check:swift-format": "sh scripts/check-swift-format.sh",
+    "format:swift": "sh scripts/format-swift.sh"
   },
   "engines": {
     "node": ">=22"

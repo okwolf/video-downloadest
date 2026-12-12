@@ -6,18 +6,17 @@ APP_VERSION="${APP_VERSION:-0.1.0}"
 APP="$ROOT/dist/Video Downloadest.app"
 CONTENTS="$APP/Contents"
 RESOURCES="$CONTENTS/Resources"
-rm -rf "$ROOT/dist/status-icons"
+trap 'rm -f "$ROOT/dist/AppIcon.icns"' EXIT
 
-command -v cargo >/dev/null || { echo "Install Rust with rustup and Xcode Command Line Tools to build the macOS companion." >&2; exit 1; }
-"$ROOT/scripts/check-rust-format.sh"
+command -v swiftc >/dev/null || { echo "Xcode Command Line Tools are required." >&2; exit 1; }
+"$ROOT/scripts/check-swift-format.sh"
 npm --prefix "$ROOT" run build:icons
 
 rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$RESOURCES/NativeHost" "$RESOURCES/Extension"
-cargo build --manifest-path "$ROOT/companion/Cargo.toml" \
-  --package videodownloadest-companion-macos --release \
-  --target aarch64-apple-darwin
-cp "$ROOT/companion/target/aarch64-apple-darwin/release/videodownloadest-companion-macos" \
+swift build --package-path "$ROOT/companion/mac" --configuration release \
+  --triple arm64-apple-macosx13.0 --product VideoDownloadestCompanion
+cp "$ROOT/companion/mac/.build/arm64-apple-macosx/release/VideoDownloadestCompanion" \
   "$CONTENTS/MacOS/VideoDownloadestCompanion"
 cp "$ROOT/dist/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 cp "$ROOT/dist/AppIcon.png" "$RESOURCES/AppIcon.png"
@@ -53,5 +52,5 @@ else
   codesign --force --deep --sign - "$APP"
   echo "Built $APP (Apple Silicon; $APP_VERSION; local ad hoc signature)."
 fi
-echo "The Rust app downloads the latest Apple Silicon Node.js LTS on first launch."
+echo "The app downloads the latest Apple Silicon Node.js LTS on first launch."
 echo "The app downloads the latest stable Apple Silicon FFmpeg build on first launch."
