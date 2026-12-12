@@ -502,7 +502,9 @@ internal sealed class CompanionForm : Form
                 if (GetForegroundWindow() != target.Handle) continue;
 
                 SendKeys.SendWait("{ENTER}");
-                AppendLog($"Submitted {extensionsUrl} in {chrome}.");
+                if (!await WaitForNavigationAsync(target, extensionsUrl))
+                    throw new InvalidOperationException("Chrome did not confirm that the extensions page opened after the URL was submitted.");
+                AppendLog($"Confirmed that Chrome opened {extensionsUrl} in {chrome}.");
                 return;
             }
             throw new InvalidOperationException("Chrome kept switching windows before the extensions URL could be submitted.");
@@ -693,6 +695,54 @@ internal sealed class CompanionForm : Form
         {
             return false;
         }
+    }
+
+    private static async Task<bool> WaitForNavigationAsync((IntPtr Handle, int ProcessId) target, string expectedUrl)
+    {
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            if (GetForegroundWindow() != target.Handle) return false;
+            try
+            {
+                var probe = Task.Run(() => IsAddressBarAtUrlAndUnfocused(target, expectedUrl));
+                if (await probe.WaitAsync(TimeSpan.FromMilliseconds(100))) return true;
+            }
+            catch (Exception ex) when (ex is TimeoutException or COMException)
+            {
+                // Try again while Chrome finishes processing the navigation.
+            }
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    private static bool IsAddressBarAtUrlAndUnfocused((IntPtr Handle, int ProcessId) target, string expectedUrl)
+    {
+        try
+        {
+            var window = AutomationElement.FromHandle(target.Handle);
+            var edits = window.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+            foreach (AutomationElement edit in edits)
+            {
+                var state = edit.Current;
+                if (state.ProcessId != target.ProcessId ||
+                    (state.AcceleratorKey != "Ctrl+L" && state.Name != "Address and search bar") ||
+                    state.HasKeyboardFocus ||
+                    !edit.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) ||
+                    pattern is not ValuePattern value)
+                    continue;
+
+                var currentValue = value.Current.Value.TrimEnd('/');
+                var expectedValue = expectedUrl.TrimEnd('/');
+                return string.Equals(currentValue, expectedValue, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (ElementNotAvailableException)
+        {
+            return false;
+        }
+        return false;
     }
 
     private static bool CopyTextUsingClip(string value)
