@@ -453,36 +453,18 @@ internal sealed class CompanionForm : Form
         openingExtensionsPage = true;
         try
         {
-            if (await TryOpenExtensionsPageFromCommandLineAsync(chrome, extensionsUrl)) return;
+            var window = await TryOpenExtensionsPageFromCommandLineAsync(chrome, extensionsUrl);
 
-            // Chrome accepts ordinary URLs at startup but may ignore chrome:// URLs when another
-            // instance is already running. If the command-line attempt did not create a window,
-            // open the browser and navigate its active window through the verified UI fallback.
-            using var launch = Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
-            var window = IntPtr.Zero;
-            for (var attempt = 0; attempt < 40 && window == IntPtr.Zero; attempt++)
+            // Chrome can open a new window while ignoring a chrome:// URL passed on the command line.
+            // Use that window as the target, then submit and verify the URL through the address bar.
+            if (window == IntPtr.Zero)
             {
-                var browsers = Process.GetProcessesByName("chrome");
-                try
+                using var launch = Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
+                for (var attempt = 0; attempt < 40 && window == IntPtr.Zero; attempt++)
                 {
-                    foreach (var browser in browsers)
-                    {
-                        var handle = browser.MainWindowHandle;
-                        if (handle == IntPtr.Zero ||
-                            !string.Equals(browser.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase)) continue;
-                        window = handle;
-                        break;
-                    }
+                    window = GetChromeWindowHandles(chrome).FirstOrDefault();
+                    if (window == IntPtr.Zero) await Task.Delay(100);
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                    // Chrome may replace one of its processes during startup.
-                }
-                finally
-                {
-                    foreach (var browser in browsers) browser.Dispose();
-                }
-                if (window == IntPtr.Zero) await Task.Delay(100);
             }
             if (window == IntPtr.Zero) throw new InvalidOperationException("Chrome started, but its browser window could not be found.");
 
@@ -570,7 +552,7 @@ internal sealed class CompanionForm : Form
         }.FirstOrDefault(File.Exists);
     }
 
-    private async Task<bool> TryOpenExtensionsPageFromCommandLineAsync(string chrome, string extensionsUrl)
+    private async Task<IntPtr> TryOpenExtensionsPageFromCommandLineAsync(string chrome, string extensionsUrl)
     {
         var existingWindows = GetChromeWindowHandles(chrome);
         Process? launch;
@@ -585,28 +567,31 @@ internal sealed class CompanionForm : Form
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             AppendLog($"Chrome command-line navigation failed: {ex.Message}. Using keyboard navigation fallback.");
-            return false;
+            return IntPtr.Zero;
         }
 
         using (launch)
         {
-            if (launch is null) return false;
+            if (launch is null) return IntPtr.Zero;
 
             // Chrome may forward the request to its existing browser process and exit quickly.
-            // Confirm that a new Chrome window appeared before treating the experiment as successful.
+            // A new window does not prove that Chrome accepted the chrome:// URL. Pass the window
+            // to the address-bar fallback so it can confirm and submit the requested URL.
             for (var attempt = 0; attempt < 40; attempt++)
             {
                 var newWindow = GetChromeWindowHandles(chrome).FirstOrDefault(handle => !existingWindows.Contains(handle));
                 if (newWindow != IntPtr.Zero)
                 {
-                    AppendLog($"Opened {extensionsUrl} through Chrome's --new-window command-line argument in {chrome}.");
-                    return true;
+                    ShowWindow(newWindow, 9); // SW_RESTORE
+                    SetForegroundWindow(newWindow);
+                    AppendLog($"Chrome opened a new window after the --new-window request for {extensionsUrl}; confirming navigation through the address bar.");
+                    return newWindow;
                 }
                 await Task.Delay(100);
             }
 
             AppendLog("Chrome did not create a new window from the extensions URL command-line request. Using keyboard navigation fallback.");
-            return false;
+            return IntPtr.Zero;
         }
     }
 
