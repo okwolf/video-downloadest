@@ -55,12 +55,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-          components: rustfmt
-
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -73,11 +67,11 @@ jobs:
       - name: Generate shared macOS and Windows app icons
         run: npm run build:icons
 
-      - name: Check Rust formatting
-        run: npm run check:rust-format
+      - name: Check Swift formatting
+        run: scripts/check-swift-format.sh
 
-      - name: Run Rust companion tests
-        run: npm run test:rust
+      - name: Run macOS companion unit tests
+        run: swift test --package-path companion/mac
 
       - name: Build companion DMG
         env:
