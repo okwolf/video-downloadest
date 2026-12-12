@@ -443,11 +443,7 @@ internal sealed class CompanionForm : Form
     {
         if (openingExtensionsPage) return;
         const string extensionsUrl = "chrome://extensions/";
-        var chrome = new[] {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe")
-        }.FirstOrDefault(File.Exists);
+        var chrome = FindChromeExecutable();
         if (chrome is null)
         {
             MessageBox.Show(this, "Chrome could not be found. Open Chrome and enter chrome://extensions/ in the address bar.",
@@ -457,8 +453,11 @@ internal sealed class CompanionForm : Form
         openingExtensionsPage = true;
         try
         {
+            if (await TryOpenExtensionsPageFromCommandLineAsync(chrome, extensionsUrl)) return;
+
             // Chrome accepts ordinary URLs at startup but may ignore chrome:// URLs when another
-            // instance is already running. Open the browser, then navigate its active window.
+            // instance is already running. If the command-line attempt did not create a window,
+            // open the browser and navigate its active window through the verified UI fallback.
             using var launch = Process.Start(new ProcessStartInfo(chrome) { UseShellExecute = false });
             var window = IntPtr.Zero;
             for (var attempt = 0; attempt < 40 && window == IntPtr.Zero; attempt++)
@@ -537,6 +536,106 @@ internal sealed class CompanionForm : Form
         {
             openingExtensionsPage = false;
         }
+    }
+
+    private static string? FindChromeExecutable()
+    {
+        const string appPathsKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
+        foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+        {
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                try
+                {
+                    using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                    using var appPaths = baseKey.OpenSubKey(appPathsKey);
+                    var registeredPath = appPaths?.GetValue(null) as string;
+                    if (!string.IsNullOrWhiteSpace(registeredPath))
+                    {
+                        registeredPath = registeredPath.Trim().Trim('"');
+                        if (File.Exists(registeredPath)) return registeredPath;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+                {
+                    // Keep checking other registry views and standard installation paths.
+                }
+            }
+        }
+
+        return new[] {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe")
+        }.FirstOrDefault(File.Exists);
+    }
+
+    private async Task<bool> TryOpenExtensionsPageFromCommandLineAsync(string chrome, string extensionsUrl)
+    {
+        var existingWindows = GetChromeWindowHandles(chrome);
+        Process? launch;
+        try
+        {
+            launch = Process.Start(new ProcessStartInfo(chrome)
+            {
+                UseShellExecute = false,
+                ArgumentList = { "--new-window", extensionsUrl }
+            });
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            AppendLog($"Chrome command-line navigation failed: {ex.Message}. Using keyboard navigation fallback.");
+            return false;
+        }
+
+        using (launch)
+        {
+            if (launch is null) return false;
+
+            // Chrome may forward the request to its existing browser process and exit quickly.
+            // Confirm that a new Chrome window appeared before treating the experiment as successful.
+            for (var attempt = 0; attempt < 40; attempt++)
+            {
+                var newWindow = GetChromeWindowHandles(chrome).FirstOrDefault(handle => !existingWindows.Contains(handle));
+                if (newWindow != IntPtr.Zero)
+                {
+                    AppendLog($"Opened {extensionsUrl} through Chrome's --new-window command-line argument in {chrome}.");
+                    return true;
+                }
+                await Task.Delay(100);
+            }
+
+            AppendLog("Chrome did not create a new window from the extensions URL command-line request. Using keyboard navigation fallback.");
+            return false;
+        }
+    }
+
+    private static HashSet<IntPtr> GetChromeWindowHandles(string chrome)
+    {
+        var handles = new HashSet<IntPtr>();
+        var browsers = Process.GetProcessesByName("chrome");
+        try
+        {
+            foreach (var browser in browsers)
+            {
+                try
+                {
+                    var handle = browser.MainWindowHandle;
+                    if (handle != IntPtr.Zero &&
+                        string.Equals(browser.MainModule?.FileName, chrome, StringComparison.OrdinalIgnoreCase))
+                        handles.Add(handle);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // Chrome may replace a process while its browser window is starting.
+                }
+            }
+        }
+        finally
+        {
+            foreach (var browser in browsers) browser.Dispose();
+        }
+        return handles;
     }
 
     private static async Task<(IntPtr Handle, int ProcessId)> WaitForChromeWindowAsync(IntPtr initialWindow, string chrome)
